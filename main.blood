@@ -216,6 +216,13 @@ pub struct AppState {
     pub app_update_note: str
     pub should_quit_for_update: bool
     pub pending_auto_app_update: bool
+
+    pub browse_scroll_y: f32
+    pub browse_view_h: f32
+    pub my_scroll_y: f32
+    pub my_view_h: f32
+    pub settings_scroll_y: f32
+    pub settings_view_h: f32
 }
 
 pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
@@ -282,6 +289,12 @@ pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
         app_update_note: "Current version: v$APP_VERSION",
         should_quit_for_update: false,
         pending_auto_app_update: auto_app,
+        browse_scroll_y: 0.0,
+        browse_view_h: 520.0,
+        my_scroll_y: 0.0,
+        my_view_h: 560.0,
+        settings_scroll_y: 0.0,
+        settings_view_h: 620.0,
     }
     queue_all_visible_icons(mut state)
     state
@@ -409,6 +422,25 @@ priv fn cf_cta_button(mut v: ui.View<Msg>, key: str, label: str, disabled: bool,
         }
     } else {
         v.button_styled(key, label, st, msg.clone())
+    }
+}
+
+priv fn draw_v_scrollbar(mut v: ui.View<Msg>, key: str, scroll_y: f32, view_h: f32, content_h: f32) {
+    if view_h <= 20.0 || content_h <= view_h + 2.0 { return }
+    let max_scroll = content_h - view_h
+    let frac = if scroll_y <= 0.0 { 0.0f32 } else if scroll_y >= max_scroll { 1.0f32 } else { scroll_y / max_scroll }
+    let raw_thumb = view_h * (view_h / content_h)
+    let thumb_h = if raw_thumb < 32.0 { 32.0f32 } else if raw_thumb > view_h { view_h } else { raw_thumb }
+    let travel = view_h - thumb_h
+    let top_h = if travel > 0.0 { frac * travel } else { 0.0f32 }
+
+    let track_st = v.style(ui.Style { bg: .Some(c_bg_sidebar()), radius: 4.0 })
+    let thumb_st = v.style(ui.Style { bg: .Some(c_faint().with_alpha(0.65)), hover_bg: .Some(c_muted()), radius: 4.0 })
+    v.col(key, ui.Box { w: .Fixed { pt: 8.0 }, h: .Fill, style: track_st }) { mut v =>
+        if top_h > 0.5 {
+            v.spacer("sb_top", .Fixed { pt: 8.0 }, .Fixed { pt: top_h })
+        }
+        v.rect("sb_thumb", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: thumb_h }, style: thumb_st })
     }
 }
 
@@ -663,41 +695,65 @@ priv fn draw_my_addons(mut v: ui.View<Msg>, s: AppState) {
         }
 
         let q = to_ascii_lower(s.installed_filter_text.trim())
-        v.scroll("my_list", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
-            let shown: u64 = 0
-            for i in 0..s.installed.len() {
-                let a = s.installed[i]
-                let keep_status = match s.installed_filter {
-                    .All => true
-                    .Updates => a.status is .UpdateAvailable
-                    .UpToDate => a.status is .UpToDate
-                    .Local => a.status is .LocalOnly
-                }
-                if !keep_status { continue }
-                if !q.is_empty()
-                    && !to_ascii_lower(a.name).contains(q)
-                    && !to_ascii_lower(a.author).contains(q)
-                    && !to_ascii_lower(a.primary_folder).contains(q)
-                {
-                    continue
-                }
-                shown += 1
-                draw_installed_row(mut v, s, i)
+        let visible_count: u64 = 0
+        for i in 0..s.installed.len() {
+            let a = s.installed[i]
+            let keep_status = match s.installed_filter {
+                .All => true
+                .Updates => a.status is .UpdateAvailable
+                .UpToDate => a.status is .UpToDate
+                .Local => a.status is .LocalOnly
             }
-            if shown == 0 && s.checking_updates {
-                let scan_st = v.style(ui.Style { bg: .Some(c_bg_card()), border_w: 1.0, border: .Some(c_border()), radius: 8.0, pad: ui.Insets.all(42.0) })
-                v.col("scanning", ui.Box { w: .Fill, align: .Center, gap: 12.0, style: scan_st }) { mut v =>
-                    ui.kit.spinner(mut v, "scan_spin", 24.0, c_orange())
-                    v.text("s1", "Scanning addons & checking CurseForge...", v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
-                    v.text("s2", "Reading your AddOns folder and matching installed versions.", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+            if !keep_status { continue }
+            if !q.is_empty()
+                && !to_ascii_lower(a.name).contains(q)
+                && !to_ascii_lower(a.author).contains(q)
+                && !to_ascii_lower(a.primary_folder).contains(q)
+            {
+                continue
+            }
+            visible_count += 1
+        }
+        let my_content_h = visible_count.to_f32() * 64.0
+
+        v.row("my_scroll_wrap", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+            v.scroll("my_list", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+                let shown: u64 = 0
+                for i in 0..s.installed.len() {
+                    let a = s.installed[i]
+                    let keep_status = match s.installed_filter {
+                        .All => true
+                        .Updates => a.status is .UpdateAvailable
+                        .UpToDate => a.status is .UpToDate
+                        .Local => a.status is .LocalOnly
+                    }
+                    if !keep_status { continue }
+                    if !q.is_empty()
+                        && !to_ascii_lower(a.name).contains(q)
+                        && !to_ascii_lower(a.author).contains(q)
+                        && !to_ascii_lower(a.primary_folder).contains(q)
+                    {
+                        continue
+                    }
+                    shown += 1
+                    draw_installed_row(mut v, s, i)
                 }
-            } else if shown == 0 {
-                let empty_st = v.style(ui.Style { bg: .Some(c_bg_card()), border_w: 1.0, border: .Some(c_border()), radius: 8.0, pad: ui.Insets.all(36.0) })
-                v.col("empty", ui.Box { w: .Fill, align: .Center, gap: 10.0, style: empty_st }) { mut v =>
-                    v.text("e1", if s.installed.is_empty() { "No addons installed for this WoW flavor yet." } else { "No addons match your filter." }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
-                    cf_cta_button(mut v, "go_browse", "Get More Addons", false, .SelectTab(1))
+                if shown == 0 && s.checking_updates {
+                    let scan_st = v.style(ui.Style { bg: .Some(c_bg_card()), border_w: 1.0, border: .Some(c_border()), radius: 8.0, pad: ui.Insets.all(42.0) })
+                    v.col("scanning", ui.Box { w: .Fill, align: .Center, gap: 12.0, style: scan_st }) { mut v =>
+                        ui.kit.spinner(mut v, "scan_spin", 24.0, c_orange())
+                        v.text("s1", "Scanning addons & checking CurseForge...", v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
+                        v.text("s2", "Reading your AddOns folder and matching installed versions.", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+                    }
+                } else if shown == 0 {
+                    let empty_st = v.style(ui.Style { bg: .Some(c_bg_card()), border_w: 1.0, border: .Some(c_border()), radius: 8.0, pad: ui.Insets.all(36.0) })
+                    v.col("empty", ui.Box { w: .Fill, align: .Center, gap: 10.0, style: empty_st }) { mut v =>
+                        v.text("e1", if s.installed.is_empty() { "No addons installed for this WoW flavor yet." } else { "No addons match your filter." }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
+                        cf_cta_button(mut v, "go_browse", "Get More Addons", false, .SelectTab(1))
+                    }
                 }
             }
+            draw_v_scrollbar(mut v, "my_sb", s.my_scroll_y, s.my_view_h, my_content_h)
         }
     }
 }
@@ -796,16 +852,20 @@ priv fn draw_browse(mut v: ui.View<Msg>, s: AppState) {
             }
         }
 
-        v.scroll("browse_list", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
-            if s.browse_loading && s.browse_results.is_empty() {
-                v.text("loading", "Loading CurseForge catalog...", v.style(ui.Style { color: .Some(c_muted()) }))
-            } else if s.browse_results.is_empty() {
-                v.text("none", "No addons found. Try another keyword or click Search.", v.style(ui.Style { color: .Some(c_muted()) }))
-            } else {
-                for i in 0..s.browse_results.len() {
-                    draw_browse_card(mut v, s, i)
+        let browse_content_h = s.browse_results.len().to_f32() * 90.0
+        v.row("browse_scroll_wrap", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+            v.scroll("browse_list", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                if s.browse_loading && s.browse_results.is_empty() {
+                    v.text("loading", "Loading CurseForge catalog...", v.style(ui.Style { color: .Some(c_muted()) }))
+                } else if s.browse_results.is_empty() {
+                    v.text("none", "No addons found. Try another keyword or click Search.", v.style(ui.Style { color: .Some(c_muted()) }))
+                } else {
+                    for i in 0..s.browse_results.len() {
+                        draw_browse_card(mut v, s, i)
+                    }
                 }
             }
+            draw_v_scrollbar(mut v, "browse_sb", s.browse_scroll_y, s.browse_view_h, browse_content_h)
         }
 
         let total_pages = if s.browse_total == 0 { 1u64 } else { (s.browse_total + 19) / 20 }
@@ -1842,6 +1902,8 @@ pub fn main() -> u8 {
         }
 
         let open = true
+        let browse_id = ui.key("root").child("body").child("center").child("browse").child("browse_scroll_wrap").child("browse_list")
+        let my_id = ui.key("root").child("body").child("center").child("my_addons").child("my_scroll_wrap").child("my_list")
         while open {
             let wait_ms: u64 = if !(app.pending is .None) || !app.pending_icons.is_empty() || app.pending_config_save || app.pending_autostart_sync.is_some() || app.pending_auto_app_update { 0u64 } else { 16u64 }
             open = {
@@ -1852,7 +1914,28 @@ pub fn main() -> u8 {
 
             let did_work = process_effects(mut app, mut sh)
             if app.should_quit_for_update { break }
-            if did_work {
+
+            // Sync scroll offsets & viewport heights for live visual scrollbars
+            let sb_changed = false
+            if app.tab == .Browse {
+                let sy = w.scroll_of(browse_id)
+                let vh = match w.rect_of(browse_id) { .Some(r) => r.h, .None => app.browse_view_h }
+                if (sy - app.browse_scroll_y) > 0.5 || (app.browse_scroll_y - sy) > 0.5 || (vh - app.browse_view_h) > 0.5 || (app.browse_view_h - vh) > 0.5 {
+                    app.browse_scroll_y = sy
+                    app.browse_view_h = vh
+                    sb_changed = true
+                }
+            } else if app.tab == .MyAddons {
+                let sy = w.scroll_of(my_id)
+                let vh = match w.rect_of(my_id) { .Some(r) => r.h, .None => app.my_view_h }
+                if (sy - app.my_scroll_y) > 0.5 || (app.my_scroll_y - sy) > 0.5 || (vh - app.my_view_h) > 0.5 || (app.my_view_h - vh) > 0.5 {
+                    app.my_scroll_y = sy
+                    app.my_view_h = vh
+                    sb_changed = true
+                }
+            }
+
+            if did_work || sb_changed {
                 w.invalidate()
             }
             let kind = w.step_host_with(app, mut sh, draw)
