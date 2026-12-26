@@ -475,18 +475,17 @@ priv fn draw_sidebar(mut v: ui.View<Msg>, s: AppState) {
         }
         ui.kit.divider_h(mut v, "sb_div1", .Dark)
 
-        // Flavors list
+        // Flavors list (installed only)
         v.scroll("flavors_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(10.0), gap: 6.0 }) { mut v =>
-            v.text("sec_inst", "INSTALLED FLAVORS", sec_st)
+            v.text("sec_inst", "WOW FLAVORS", sec_st)
+            let any_inst = false
             for i in 0..s.flavors.len() {
                 if !s.flavors[i].installed { continue }
+                any_inst = true
                 draw_flavor_row(mut v, s, i)
             }
-            v.spacer("sp_fl", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
-            v.text("sec_all", "ALL WOW VERSIONS", sec_st)
-            for i in 0..s.flavors.len() {
-                if s.flavors[i].installed { continue }
-                draw_flavor_row(mut v, s, i)
+            if !any_inst {
+                v.text("no_fl", "No WoW installs found.\nSet path in Settings.", sub_st)
             }
         }
 
