@@ -66,6 +66,7 @@ pub struct InstalledAddon {
     pub latest_download_url: Option<str>
     pub latest_file_name: Option<str>
     pub author: str
+    pub download_count: u64 = 0
     pub notes: str
     pub curse_mod_id: Option<u64>
     pub website_url: Option<str>
@@ -260,6 +261,7 @@ pub fn scan_installed_addons(addons_dir: str) -> Vec<InstalledAddon> needs { std
             latest_download_url: .None,
             latest_file_name: .None,
             author: if !m.author.is_empty() { m.author.clone() } else { toc_author },
+            download_count: 0,
             notes: toc_notes,
             curse_mod_id: .Some(m.mod_id),
             website_url: if m.website_url.is_empty() { .None } else { .Some(m.website_url.clone()) },
@@ -348,6 +350,7 @@ pub fn scan_installed_addons(addons_dir: str) -> Vec<InstalledAddon> needs { std
             latest_download_url: .None,
             latest_file_name: .None,
             author: if root.author.is_empty() { "Unknown" } else { root.author.clone() },
+            download_count: 0,
             notes: root.notes.clone(),
             curse_mod_id: cid,
             website_url: .None,

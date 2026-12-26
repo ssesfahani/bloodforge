@@ -552,6 +552,9 @@ pub fn cf_check_updates(
         if addons[i].author.is_empty() || addons[i].author == "Unknown" {
             addons[i].author = cf_mod.authors.clone()
         }
+        if cf_mod.download_count > 0 {
+            addons[i].download_count = cf_mod.download_count
+        }
         if addons[i].notes.is_empty() {
             addons[i].notes = cf_mod.summary.clone()
         }

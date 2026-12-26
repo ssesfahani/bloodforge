@@ -654,8 +654,10 @@ priv fn draw_my_addons(mut v: ui.View<Msg>, s: AppState) {
         v.row("tbl_hdr", ui.Box { w: .Fill, pad: ui.Insets.xy(14.0, 4.0), gap: 12.0, align: .Center }) { mut v =>
             v.text("h_addon", "ADDON", col_hdr)
             v.space()
-            v.col("h_stat", ui.Box { w: .Fixed { pt: 112.0 } }) { mut v => v.text("t", "STATUS", col_hdr) }
-            v.col("h_ver", ui.Box { w: .Fixed { pt: 165.0 } }) { mut v => v.text("t", "VERSION", col_hdr) }
+            v.col("h_auth", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => v.text("t", "AUTHOR", col_hdr) }
+            v.col("h_dl", ui.Box { w: .Fixed { pt: 90.0 } }) { mut v => v.text("t", "DOWNLOADS", col_hdr) }
+            v.col("h_stat", ui.Box { w: .Fixed { pt: 108.0 } }) { mut v => v.text("t", "STATUS", col_hdr) }
+            v.col("h_ver", ui.Box { w: .Fixed { pt: 155.0 } }) { mut v => v.text("t", "VERSION", col_hdr) }
             v.col("h_act", ui.Box { w: .Fixed { pt: 145.0 } }) { mut v => v.text("t", "ACTIONS", col_hdr) }
         }
 
@@ -715,13 +717,22 @@ priv fn draw_installed_row(mut v: ui.View<Msg>, s: AppState, idx: u64) {
         _ => a.installed_version
     }
 
+    let dl_lbl = if a.download_count > 0 { format_downloads(a.download_count) } else { "—" }
+    let clip_st = v.style(ui.Style { clip_children: true })
+
     v.row_ix(idx, ui.Box { w: .Fill, gap: 12.0, align: .Center, style: row_st }) { mut v =>
         draw_addon_icon(mut v, s, "ico", a.name, icon_url, 40.0)
-        v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+        v.col("info", ui.Box { w: .Fill, gap: 2.0, style: clip_st }) { mut v =>
             v.text("nm", a.name, v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
-            v.text("meta", "by ${a.author}  ·  $folder_lbl", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+            v.text("meta", folder_lbl, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_muted()) }))
         }
-        v.row("stat", ui.Box { w: .Fixed { pt: 112.0 }, align: .Center }) { mut v =>
+        v.col("auth", ui.Box { w: .Fixed { pt: 130.0 }, style: clip_st }) { mut v =>
+            v.text("at", a.author, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+        }
+        v.col("dl", ui.Box { w: .Fixed { pt: 90.0 }, style: clip_st }) { mut v =>
+            v.text("dt", dl_lbl, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+        }
+        v.row("stat", ui.Box { w: .Fixed { pt: 108.0 }, align: .Center }) { mut v =>
             match a.status {
                 .UpdateAvailable => {
                     if a.curse_mod_id is .Some(mid) {
@@ -736,7 +747,7 @@ priv fn draw_installed_row(mut v: ui.View<Msg>, s: AppState, idx: u64) {
                 .Error(_) => ui.kit.badge(mut v, "b", "Error", .Danger, .Dark)
             }
         }
-        v.col("ver", ui.Box { w: .Fixed { pt: 165.0 } }) { mut v =>
+        v.col("ver", ui.Box { w: .Fixed { pt: 155.0 }, style: clip_st }) { mut v =>
             v.text("vt", ver_lbl, v.style(ui.Style {
                 font: ui.Font.sized(11.5, ui.FACE_REGULAR)
                 color: .Some(if a.status is .UpdateAvailable { c_amber() } else { c_muted() })
@@ -1104,7 +1115,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                     summary: a.notes,
                     website_url: a.website_url ?? "",
                     icon_url: a.logo_url ?? "",
-                    downloads: 0,
+                    downloads: a.download_count,
                     installed_folders: a.folders,
                     cf_mod: .None,
                     files: [],
