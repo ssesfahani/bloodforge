@@ -1,0 +1,1685 @@
+namespace wowforge
+
+@derive(Copy, Eq, Show)
+pub enum NavTab {
+    MyAddons,
+    Browse,
+    Settings,
+}
+
+@derive(Copy, Eq, Show)
+pub enum InstalledFilter {
+    All,
+    Updates,
+    UpToDate,
+    Local,
+}
+
+pub enum BgJob {
+    CheckUpdates {
+        seq: u64
+        api_key: str
+        wow_root: str
+        flavor_key: str
+        flavor_name: str
+        flavor_type_id: u64
+        addons_dir: str
+        channel: ReleaseChannel
+        flavor_installed: bool
+    },
+    BrowseSearch {
+        api_key: str
+        flavor_type_id: u64
+        query: str
+        category_id: u64
+        sort: SortField
+        page: u64
+    },
+    InstallMod {
+        api_key: str
+        flavor_key: str
+        flavor_name: str
+        flavor_type_id: u64
+        addons_dir: str
+        channel: ReleaseChannel
+        cf_mod: CfMod
+        specific_file: Option<CfFile>
+        prev_folders: Vec<str>
+    },
+    UpdateInstalled {
+        api_key: str
+        flavor_key: str
+        flavor_type_id: u64
+        addons_dir: str
+        channel: ReleaseChannel
+        mod_id: u64
+        prev_folders: Vec<str>
+    },
+    UpdateAll {
+        api_key: str
+        flavor_key: str
+        flavor_type_id: u64
+        addons_dir: str
+        channel: ReleaseChannel
+        to_update: Vec<InstalledAddon>
+    },
+    LoadDetailFiles {
+        api_key: str
+        flavor_type_id: u64
+        mod_id: u64
+    },
+    FetchIcon {
+        url: str
+    },
+}
+
+pub enum BgEvent {
+    UpdatesChecked {
+        seq: u64
+        flavor_key: str
+        result: Result<Vec<InstalledAddon>, str>
+        empty_dir_msg: str
+    },
+    BrowseLoaded {
+        flavor_type_id: u64
+        result: Result<SearchResult, str>
+    },
+    InstallDone {
+        flavor_key: str
+        mod_id: u64
+        mod_name: str
+        version: str
+        folders: Vec<str>
+        rescanned: Vec<InstalledAddon>
+        err: Option<str>
+        recheck: bool
+    },
+    UpdateAllDone {
+        flavor_key: str
+        ok_count: u64
+        fail_count: u64
+        rescanned: Vec<InstalledAddon>
+    },
+    DetailLoaded {
+        mod_id: u64
+        files: Vec<CfFile>
+        cf_mod: Option<CfMod>
+    },
+    IconDecoded {
+        url: str
+        img: Option<image.Image>
+    },
+}
+
+pub enum PendingWork {
+    None,
+    CheckUpdates,
+    BrowseSearch,
+    InstallMod { cf_mod: CfMod, specific_file: Option<CfFile> },
+    UpdateInstalled { mod_id: u64 },
+    UpdateAll,
+    LoadDetailFiles { mod_id: u64 },
+}
+
+pub struct DetailView {
+    pub mod_id: Option<u64>
+    pub name: str
+    pub author: str
+    pub summary: str
+    pub website_url: str
+    pub icon_url: str
+    pub downloads: u64
+    pub installed_folders: Vec<str>
+    pub cf_mod: Option<CfMod>
+    pub files: Vec<CfFile>
+    pub loading_files: bool
+}
+
+pub enum Msg {
+    SelectTab(u64),
+    SelectFlavor(u64),
+    SetInstalledFilterText(str),
+    SetInstalledFilter(InstalledFilter),
+    CheckUpdates,
+    UpdateAll,
+    UpdateInstalled(u64),
+    Uninstall(str),
+    OpenDetailInstalled(u64),
+    OpenDetailMod(u64),
+    CloseDetail,
+    SetSearchText(str),
+    RunSearch,
+    SetSort(SortField),
+    SetCategory(u64),
+    PrevPage,
+    NextPage,
+    InstallBrowseMod(u64),
+    InstallDetailFile(u64),
+    SetSettingsRoot(str),
+    SetSettingsApiKey(str),
+    SaveSettings,
+    SetChannel(ReleaseChannel),
+    ToggleAutoStart,
+    ToggleAutoUpdateAll,
+    DismissStatus,
+    OpenAddonsFolder,
+}
+
+pub struct AppState {
+    pub config: AppConfig
+    pub flavors: Vec<WowFlavor>
+    pub active_flavor_idx: u64
+    pub tab: NavTab
+
+    pub installed: Vec<InstalledAddon>
+    pub flavor_cache: Map<str, Vec<InstalledAddon>>
+    pub check_seq: u64
+    pub installed_filter_text: str
+    pub installed_filter: InstalledFilter
+    pub checking_updates: bool
+    pub updating_all: bool
+
+    pub search_text: str
+    pub browse_category: u64
+    pub browse_sort: SortField
+    pub browse_results: Vec<CfMod>
+    pub browse_total: u64
+    pub browse_page: u64
+    pub browse_loading: bool
+    pub browse_loaded_flavor: u64
+
+    pub detail: Option<DetailView>
+
+    pub settings_root: str
+    pub settings_api_key: str
+
+    pub status_msg: str
+    pub status_is_err: bool
+
+    pub icons: Map<str, ui.ImageId>
+    pub failed_icons: Set<str>
+    pub pending_icons: Vec<str>
+    pub pending: PendingWork
+    pub auto_update_after_check: bool
+    pub pending_config_save: bool
+    pub pending_autostart_sync: Option<bool>
+}
+
+pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
+    let cfg = load_config()
+    let flavors = detect_flavors(cfg.wow_root)
+    let flavor_cache = load_disk_addon_cache()
+    let active_idx: u64 = 0
+
+    if cfg.selected_flavor_key is .Some(key) {
+        for i in 0..flavors.len() {
+            if flavors[i].key == key { active_idx = i; break }
+        }
+    } else {
+        for i in 0..flavors.len() {
+            if flavors[i].installed { active_idx = i; break }
+        }
+    }
+
+    let initial_installed: Vec<InstalledAddon> = if active_idx < flavors.len() {
+        flavor_cache.lookup(flavors[active_idx].key) ?? []
+    } else {
+        []
+    }
+    let auto_upd = cfg.auto_update_all && active_idx < flavors.len() && flavors[active_idx].installed
+    // Only auto-scan on startup when there is no cached addon list yet OR auto-update is enabled.
+    let should_check = auto_upd || (active_idx < flavors.len() && flavors[active_idx].installed && initial_installed.is_empty())
+
+    let state = AppState {
+        settings_root: cfg.wow_root.clone(),
+        settings_api_key: cfg.api_key.clone(),
+        config: move cfg,
+        flavors: move flavors,
+        active_flavor_idx: active_idx,
+        tab: .MyAddons,
+        installed: move initial_installed,
+        flavor_cache: move flavor_cache,
+        check_seq: 0,
+        installed_filter_text: "",
+        installed_filter: .All,
+        checking_updates: should_check,
+        updating_all: false,
+        search_text: "",
+        browse_category: 0,
+        browse_sort: .Popularity,
+        browse_results: [],
+        browse_total: 0,
+        browse_page: 0,
+        browse_loading: false,
+        browse_loaded_flavor: 0,
+        detail: .None,
+        status_msg: if auto_upd { "Auto-checking for addon updates..." } else if should_check { "Scanning & checking updates..." } else { "" },
+        status_is_err: false,
+        icons: Map.new<str, ui.ImageId>(),
+        failed_icons: Set.new<str>(),
+        pending_icons: [],
+        pending: if should_check { .CheckUpdates } else { .None },
+        auto_update_after_check: auto_upd,
+        pending_config_save: false,
+        pending_autostart_sync: .None,
+    }
+    queue_all_visible_icons(mut state)
+    state
+}
+
+priv fn active_flavor(s: AppState) -> Option<WowFlavor> {
+    if s.active_flavor_idx < s.flavors.len() {
+        .Some(s.flavors[s.active_flavor_idx].clone())
+    } else {
+        .None
+    }
+}
+
+priv fn updates_count(s: AppState) -> u64 {
+    let n: u64 = 0
+    for a in s.installed {
+        if a.status is .UpdateAvailable { n += 1 }
+    }
+    n
+}
+
+priv fn is_mod_installed(s: AppState, mod_id: u64) -> Option<InstalledAddon> {
+    for a in s.installed {
+        if a.curse_mod_id == .Some(mod_id) { return .Some(a.clone()) }
+    }
+    .None
+}
+
+priv fn queue_icon_url(mut s: AppState, url: str) {
+    if url.trim().is_empty() || s.icons.contains(url) || s.failed_icons.contains(url) { return }
+    for existing in s.pending_icons {
+        if existing == url { return }
+    }
+    s.pending_icons.push(url.clone())
+}
+
+priv fn queue_all_visible_icons(mut s: AppState) {
+    queue_icon_url(mut s, "local:app_logo.png")
+    for i in 0..s.flavors.len() {
+        let u = s.flavors[i].icon_url.clone()
+        if !u.is_empty() { queue_icon_url(mut s, u) }
+    }
+    for i in 0..s.installed.len() {
+        if s.installed[i].logo_url is .Some(u) { queue_icon_url(mut s, u.clone()) }
+    }
+    for i in 0..s.browse_results.len() {
+        let u = s.browse_results[i].icon_url.clone()
+        if !u.is_empty() { queue_icon_url(mut s, u) }
+    }
+    if s.detail is .Some(d) {
+        if !d.icon_url.is_empty() { queue_icon_url(mut s, d.icon_url.clone()) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Palette & Blood UI Kit Helpers (CurseForge Obsidian + Flame Orange)
+// ---------------------------------------------------------------------------
+
+priv fn c_orange() -> ui.Color { ui.Color.from_rgb(0xf16436u32, 1.0) }
+priv fn c_bg_app() -> ui.Color { ui.Color.from_rgb(0x0d0d10u32, 1.0) }
+priv fn c_bg_sidebar() -> ui.Color { ui.Color.from_rgb(0x141418u32, 1.0) }
+priv fn c_bg_header() -> ui.Color { ui.Color.from_rgb(0x121317u32, 1.0) }
+priv fn c_bg_card() -> ui.Color { ui.Color.from_rgb(0x1a1b20u32, 1.0) }
+priv fn c_bg_alt() -> ui.Color { ui.Color.from_rgb(0x21232au32, 1.0) }
+priv fn c_border() -> ui.Color { ui.Color.from_rgb(0x2b2d36u32, 1.0) }
+priv fn c_text() -> ui.Color { ui.Color.from_rgb(0xf5f6fau32, 1.0) }
+priv fn c_muted() -> ui.Color { ui.Color.from_rgb(0x9aa0aeu32, 1.0) }
+priv fn c_faint() -> ui.Color { ui.Color.from_rgb(0x686e7cu32, 1.0) }
+priv fn c_green() -> ui.Color { ui.Color.from_rgb(0x3ecf84u32, 1.0) }
+priv fn c_amber() -> ui.Color { ui.Color.from_rgb(0xf5ad42u32, 1.0) }
+priv fn c_red() -> ui.Color { ui.Color.from_rgb(0xeb5757u32, 1.0) }
+
+priv fn draw_addon_icon(mut v: ui.View<Msg>, s: AppState, key: str, name: str, url: str, side: f32) {
+    if !url.is_empty() {
+        if s.icons.lookup(url) is .Some(img_id) {
+            let wrap_st = v.style(ui.Style {
+                radius: 8.0
+                bg: .Some(c_bg_alt())
+                border_w: 1.0
+                border: .Some(c_border())
+                clip_children: true
+            })
+            v.col(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: wrap_st }) { mut v =>
+                v.image("img", ui.Size { w: side, h: side }, img_id)
+            }
+            return
+        }
+    }
+
+    // Crisp deterministic monogram fallback while icon loads or for unmatched local addons
+    let h = murmur2_raw(std.bytes.of_str(name).view_of(), 1u32)
+    let palette: [u32; 6] = [0x3b4d7au32, 0x5c3d6eu32, 0x2d5e58u32, 0x6e472bu32, 0x385478u32, 0x5c3648u32]
+    let rgb = palette[(h.to_u64()) % 6u64]
+    let monogram = if name.len() >= 2 { name[0..2] } else if name.len() == 1 { name } else { "?" }
+    let box_st = v.style(ui.Style {
+        radius: 8.0
+        bg: .Some(ui.Color.from_rgb(rgb, 1.0))
+        border_w: 1.0
+        border: .Some(c_border())
+    })
+    let lbl_st = v.style(ui.Style {
+        font: ui.Font.sized(if side >= 50.0 { 16.0 } else { 13.0 }, ui.FACE_SEMIBOLD)
+        color: .Some(c_text())
+    })
+    v.col(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: box_st }) { mut v =>
+        v.text("m", monogram, lbl_st)
+    }
+}
+
+priv fn cf_cta_button(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, msg: Msg) {
+    let bg = if disabled { c_bg_alt() } else { c_orange() }
+    let fg = if disabled { c_faint() } else { ui.Color.from_rgb(0xffffffu32, 1.0) }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: if disabled { .None } else { .Some(ui.Color.from_rgb(0xff7447u32, 1.0)) }
+        pressed_bg: if disabled { .None } else { .Some(ui.Color.from_rgb(0xd95126u32, 1.0)) }
+        color: .Some(fg)
+        radius: 6.0
+        pad: ui.Insets.xy(12.0, 6.0)
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    })
+    if disabled {
+        v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, style: st }) { mut v =>
+            v.text("lbl", label, v.style(ui.Style { color: .Some(fg), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) }))
+        }
+    } else {
+        v.button_styled(key, label, st, msg.clone())
+    }
+}
+
+priv fn filter_chip(mut v: ui.View<Msg>, key: str, label: str, active: bool, msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { c_orange().with_alpha(0.16) } else { c_bg_card() })
+        hover_bg: .Some(c_bg_alt())
+        border_w: 1.0
+        border: .Some(if active { c_orange() } else { c_border() })
+        color: .Some(if active { c_orange() } else { c_muted() })
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 5.0)
+        font: ui.Font.sized(12.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+    })
+    v.button_styled(key, label, st, msg.clone())
+}
+
+// ---------------------------------------------------------------------------
+// Main View (`draw`)
+// ---------------------------------------------------------------------------
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let root_st = v.style(ui.Style { bg: .Some(c_bg_app()) })
+    v.col("root", ui.Box { h: .Fill, style: root_st }) { mut v =>
+        v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            draw_sidebar(mut v, s)
+            v.rect("sep1", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(c_border()) }) })
+            v.col("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                draw_header(mut v, s)
+                match s.tab {
+                    .MyAddons => draw_my_addons(mut v, s)
+                    .Browse => draw_browse(mut v, s)
+                    .Settings => draw_settings(mut v, s)
+                }
+            }
+            if s.detail is .Some(d) {
+                v.rect("sep2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(c_border()) }) })
+                draw_detail_panel(mut v, s, d)
+            }
+        }
+        if !s.status_msg.is_empty() {
+            draw_status_bar(mut v, s)
+        }
+    }
+}
+
+priv fn draw_sidebar(mut v: ui.View<Msg>, s: AppState) {
+    let sb_st = v.style(ui.Style { bg: .Some(c_bg_sidebar()) })
+    let title_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_muted()) })
+    let sec_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(c_faint()) })
+
+    v.col("sidebar", ui.Box { w: .Fixed { pt: 226.0 }, h: .Fill, style: sb_st }) { mut v =>
+        // Brand
+        v.row("brand", ui.Box { pad: ui.Insets.all(14.0), gap: 10.0, align: .Center }) { mut v =>
+            if s.icons.lookup("local:app_logo.png") is .Some(logo_id) {
+                v.image("mark", ui.Size { w: 36.0, h: 36.0 }, logo_id)
+            } else {
+                let mark_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xc81d25u32, 1.0)), radius: 8.0 })
+                v.col("mark", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: mark_st }) { mut v =>
+                    v.text("w", "W", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_BOLD), color: .Some(c_text()) }))
+                }
+            }
+            v.col("brand_txt", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("name", "WoWForge", title_st)
+                v.text("sub", "Blood · WoW Only", sub_st)
+            }
+        }
+        ui.kit.divider_h(mut v, "sb_div1", .Dark)
+
+        // Flavors list
+        v.scroll("flavors_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(10.0), gap: 6.0 }) { mut v =>
+            v.text("sec_inst", "INSTALLED FLAVORS", sec_st)
+            for i in 0..s.flavors.len() {
+                if !s.flavors[i].installed { continue }
+                draw_flavor_row(mut v, s, i)
+            }
+            v.spacer("sp_fl", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
+            v.text("sec_all", "ALL WOW VERSIONS", sec_st)
+            for i in 0..s.flavors.len() {
+                if s.flavors[i].installed { continue }
+                draw_flavor_row(mut v, s, i)
+            }
+        }
+
+        ui.kit.divider_h(mut v, "sb_div2", .Dark)
+
+        // Settings button with vector cog icon
+        let in_settings = s.tab == .Settings
+        let set_st = v.style(ui.Style {
+            bg: .Some(if in_settings { c_bg_alt() } else { ui.Color.clear() })
+            hover_bg: .Some(c_bg_card())
+            radius: 7.0
+            pad: ui.Insets.xy(8.0, 6.0)
+        })
+        v.col("sb_settings_wrap", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+            v.row("sb_settings", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center, style: set_st }) { mut v =>
+                v.on_click(.SelectTab(2))
+                let bar_st = v.style(ui.Style { bg: .Some(if in_settings { c_orange() } else { ui.Color.clear() }), radius: 2.0 })
+                v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 20.0 }, style: bar_st })
+                let cog_ink = if in_settings { c_orange() } else { c_muted() }
+                v.canvas("cog", ui.Size { w: 18.0, h: 18.0 }) { mut c, _ =>
+                    let st = ui.canvas.StrokeStyle { width: 1.7, ink: cog_ink, caps: ui.CAP_ROUND }
+                    c.ring(ui.canvas.Pt.new(9.0, 9.0), 4.6, 0.0, 6.283, 1.0, st)
+                    c.ring(ui.canvas.Pt.new(9.0, 9.0), 1.8, 0.0, 6.283, 1.0, st)
+                    // 8 cog teeth around the ring
+                    c.line(ui.canvas.Pt.new(9.0, 1.8), ui.canvas.Pt.new(9.0, 3.8), st)
+                    c.line(ui.canvas.Pt.new(9.0, 14.2), ui.canvas.Pt.new(9.0, 16.2), st)
+                    c.line(ui.canvas.Pt.new(1.8, 9.0), ui.canvas.Pt.new(3.8, 9.0), st)
+                    c.line(ui.canvas.Pt.new(14.2, 9.0), ui.canvas.Pt.new(16.2, 9.0), st)
+                    c.line(ui.canvas.Pt.new(3.9, 3.9), ui.canvas.Pt.new(5.3, 5.3), st)
+                    c.line(ui.canvas.Pt.new(12.7, 12.7), ui.canvas.Pt.new(14.1, 14.1), st)
+                    c.line(ui.canvas.Pt.new(14.1, 3.9), ui.canvas.Pt.new(12.7, 5.3), st)
+                    c.line(ui.canvas.Pt.new(5.3, 12.7), ui.canvas.Pt.new(3.9, 14.1), st)
+                }
+                v.text("lbl", "Settings", v.style(ui.Style {
+                    font: ui.Font.sized(13.0, if in_settings { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                    color: .Some(if in_settings { c_text() } else { c_muted() })
+                }))
+            }
+        }
+
+        ui.kit.divider_h(mut v, "sb_div3", .Dark)
+        let api_ok = !s.config.api_key.trim().is_empty()
+        v.row("sb_footer", ui.Box { pad: ui.Insets.xy(14.0, 11.0), gap: 8.0, align: .Center }) { mut v =>
+            let dot_st = v.style(ui.Style { bg: .Some(if api_ok { c_green() } else { c_amber() }), radius: 4.0 })
+            v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: dot_st })
+            v.text("api", if api_ok { "CurseForge API Live" } else { "API Key Needed" }, sub_st)
+        }
+    }
+}
+
+priv fn draw_flavor_row(mut v: ui.View<Msg>, s: AppState, idx: u64) {
+    let f = s.flavors[idx]
+    let sel = idx == s.active_flavor_idx
+    let row_st = v.style(ui.Style {
+        bg: .Some(if sel { c_bg_alt() } else { ui.Color.clear() })
+        hover_bg: .Some(c_bg_card())
+        radius: 7.0
+        pad: ui.Insets.xy(8.0, 6.0)
+    })
+    v.row_ix(idx, ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center, style: row_st }) { mut v =>
+        v.on_click(.SelectFlavor(idx))
+        let bar_st = v.style(ui.Style { bg: .Some(if sel { c_orange() } else { ui.Color.clear() }), radius: 2.0 })
+        v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 20.0 }, style: bar_st })
+        if s.icons.lookup(f.icon_url) is .Some(img_id) {
+            v.image("pip", ui.Size { w: 26.0, h: 26.0 }, img_id)
+        } else {
+            let pip_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(f.badge_rgb, 1.0)), radius: 5.0 })
+            let initial = if f.short_name.len() > 0 { f.short_name[0..1] } else { "W" }
+            v.col("pip", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: pip_st }) { mut v =>
+                v.text("ch", initial, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_BOLD), color: .Some(c_text()) }))
+            }
+        }
+        v.text("nm", f.short_name, v.style(ui.Style {
+            font: ui.Font.sized(13.0, if sel { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+            color: .Some(if sel { c_text() } else { c_muted() })
+        }))
+        v.space()
+        if f.installed {
+            v.rect("ok", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(c_green()), radius: 3.0 }) })
+        }
+    }
+}
+
+priv fn draw_header(mut v: ui.View<Msg>, s: AppState) {
+    let hdr_st = v.style(ui.Style { bg: .Some(c_bg_header()) })
+    let f_name = match active_flavor(s) { .Some(f) => f.name, .None => "World of Warcraft" }
+    let f_path = match active_flavor(s) { .Some(f) => f.addons_dir, .None => "" }
+    let f_inst = match active_flavor(s) { .Some(f) => f.installed, .None => false }
+    let f_icon = match active_flavor(s) { .Some(f) => f.icon_url, .None => "" }
+    let upds = updates_count(s)
+
+    v.col("header", ui.Box { w: .Fill, style: hdr_st }) { mut v =>
+        v.row("hdr_top", ui.Box { w: .Fill, pad: ui.Insets.xy(20.0, 12.0), gap: 10.0, align: .Center }) { mut v =>
+            if !f_icon.is_empty() {
+                draw_addon_icon(mut v, s, "hdr_ico", f_name, f_icon, 32.0)
+            }
+            v.col("hdr_info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.row("hdr_title_row", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("game", "World of Warcraft", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
+                    ui.kit.badge(mut v, "fl_badge", f_name, .Accent, .Dark)
+                    ui.kit.badge(mut v, "det_badge", if f_inst { "Installed" } else { "Not Detected" }, if f_inst { .Ok } else { .Neutral }, .Dark)
+                }
+                v.text("path", f_path, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_faint()) }))
+            }
+            v.row("refresh_wrap", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                if s.checking_updates {
+                    ui.kit.spinner(mut v, "hdr_spin", 14.0, c_orange())
+                }
+                ui.kit.button(
+                    mut v,
+                    "btn_refresh",
+                    if s.checking_updates { "Scanning..." } else { "Refresh" },
+                    ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: s.checking_updates },
+                    .Dark,
+                    .CheckUpdates,
+                )
+            }
+            cf_cta_button(
+                mut v,
+                "btn_upd_all",
+                if s.updating_all { "Updating..." } else if upds > 0 { "Update All ($upds)" } else { "Update All" },
+                upds == 0 || s.updating_all,
+                .UpdateAll,
+            )
+            ui.kit.button(
+                mut v,
+                "btn_folder",
+                "Folder",
+                ui.kit.ButtonStyle { kind: .Ghost, size: .Sm },
+                .Dark,
+                .OpenAddonsFolder,
+            )
+        }
+
+        // Blood UI Kit underlined tabs (My Addons + Get More Addons; Settings lives in sidebar)
+        let tab_idx: u64 = match s.tab { .MyAddons => 0, .Browse => 1, .Settings => 99 }
+        let my_lbl = if upds > 0 { "My Addons (${s.installed.len()}) · $upds updates" } else { "My Addons (${s.installed.len()})" }
+        let tab_labels: [str; 2] = [my_lbl, "Get More Addons"]
+        v.row("tabs_wrap", ui.Box { w: .Fill, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            ui.kit.tabs(mut v, "main_tabs", tab_labels, tab_idx, .Underline, .Dark) { i => .SelectTab(i) }
+        }
+    }
+}
+
+priv fn draw_my_addons(mut v: ui.View<Msg>, s: AppState) {
+    let field_st = v.style(ui.Style {
+        bg: .Some(c_bg_card())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        color: .Some(c_text())
+    })
+    let col_hdr = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(c_faint()) })
+
+    v.col("my_addons", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(20.0, 14.0), gap: 10.0 }) { mut v =>
+        v.row("filter_row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.field("my_filter", "Search my addons...", s.installed_filter_text, ui.FieldSpec { style: field_st }) { move next =>
+                .SetInstalledFilterText(move next)
+            }
+            filter_chip(mut v, "f_all", "All", s.installed_filter == .All, .SetInstalledFilter(.All))
+            filter_chip(mut v, "f_upd", "Updates", s.installed_filter == .Updates, .SetInstalledFilter(.Updates))
+            filter_chip(mut v, "f_ok", "Up to Date", s.installed_filter == .UpToDate, .SetInstalledFilter(.UpToDate))
+            filter_chip(mut v, "f_loc", "Local", s.installed_filter == .Local, .SetInstalledFilter(.Local))
+        }
+
+        v.row("tbl_hdr", ui.Box { w: .Fill, pad: ui.Insets.xy(14.0, 4.0), gap: 12.0, align: .Center }) { mut v =>
+            v.text("h_addon", "ADDON", col_hdr)
+            v.space()
+            v.col("h_stat", ui.Box { w: .Fixed { pt: 112.0 } }) { mut v => v.text("t", "STATUS", col_hdr) }
+            v.col("h_ver", ui.Box { w: .Fixed { pt: 165.0 } }) { mut v => v.text("t", "VERSION", col_hdr) }
+            v.col("h_act", ui.Box { w: .Fixed { pt: 145.0 } }) { mut v => v.text("t", "ACTIONS", col_hdr) }
+        }
+
+        let q = to_ascii_lower(s.installed_filter_text.trim())
+        v.scroll("my_list", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+            let shown: u64 = 0
+            for i in 0..s.installed.len() {
+                let a = s.installed[i]
+                let keep_status = match s.installed_filter {
+                    .All => true
+                    .Updates => a.status is .UpdateAvailable
+                    .UpToDate => a.status is .UpToDate
+                    .Local => a.status is .LocalOnly
+                }
+                if !keep_status { continue }
+                if !q.is_empty()
+                    && !to_ascii_lower(a.name).contains(q)
+                    && !to_ascii_lower(a.author).contains(q)
+                    && !to_ascii_lower(a.primary_folder).contains(q)
+                {
+                    continue
+                }
+                shown += 1
+                draw_installed_row(mut v, s, i)
+            }
+            if shown == 0 && s.checking_updates {
+                let scan_st = v.style(ui.Style { bg: .Some(c_bg_card()), border_w: 1.0, border: .Some(c_border()), radius: 8.0, pad: ui.Insets.all(42.0) })
+                v.col("scanning", ui.Box { w: .Fill, align: .Center, gap: 12.0, style: scan_st }) { mut v =>
+                    ui.kit.spinner(mut v, "scan_spin", 24.0, c_orange())
+                    v.text("s1", "Scanning addons & checking CurseForge...", v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
+                    v.text("s2", "Reading your AddOns folder and matching installed versions.", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+                }
+            } else if shown == 0 {
+                let empty_st = v.style(ui.Style { bg: .Some(c_bg_card()), border_w: 1.0, border: .Some(c_border()), radius: 8.0, pad: ui.Insets.all(36.0) })
+                v.col("empty", ui.Box { w: .Fill, align: .Center, gap: 10.0, style: empty_st }) { mut v =>
+                    v.text("e1", if s.installed.is_empty() { "No addons installed for this WoW flavor yet." } else { "No addons match your filter." }, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
+                    cf_cta_button(mut v, "go_browse", "Get More Addons", false, .SelectTab(1))
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_installed_row(mut v: ui.View<Msg>, s: AppState, idx: u64) {
+    let a = s.installed[idx]
+    let row_st = v.style(ui.Style {
+        bg: .Some(c_bg_card())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 8.0
+        pad: ui.Insets.xy(14.0, 9.0)
+    })
+    let icon_url = match a.logo_url { .Some(u) => u, .None => "" }
+    let folder_lbl = if a.folders.len() > 1 { "${a.primary_folder} (+${a.folders.len() - 1} modules)" } else { a.primary_folder }
+    let ver_lbl = match a.latest_version {
+        .Some(lat) if a.status is .UpdateAvailable => "${a.installed_version} -> $lat"
+        _ => a.installed_version
+    }
+
+    v.row_ix(idx, ui.Box { w: .Fill, gap: 12.0, align: .Center, style: row_st }) { mut v =>
+        draw_addon_icon(mut v, s, "ico", a.name, icon_url, 40.0)
+        v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text("nm", a.name, v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
+            v.text("meta", "by ${a.author}  ·  $folder_lbl", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+        }
+        v.row("stat", ui.Box { w: .Fixed { pt: 112.0 }, align: .Center }) { mut v =>
+            match a.status {
+                .UpdateAvailable => {
+                    if a.curse_mod_id is .Some(mid) {
+                        cf_cta_button(mut v, "upd", "Update", false, .UpdateInstalled(mid))
+                    } else {
+                        ui.kit.badge(mut v, "b", "Update", .Warn, .Dark)
+                    }
+                }
+                .UpToDate => ui.kit.badge(mut v, "b", "Up to Date", .Ok, .Dark)
+                .Updating => ui.kit.badge(mut v, "b", "Updating...", .Accent, .Dark)
+                .LocalOnly => ui.kit.badge(mut v, "b", "Local", .Neutral, .Dark)
+                .Error(_) => ui.kit.badge(mut v, "b", "Error", .Danger, .Dark)
+            }
+        }
+        v.col("ver", ui.Box { w: .Fixed { pt: 165.0 } }) { mut v =>
+            v.text("vt", ver_lbl, v.style(ui.Style {
+                font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                color: .Some(if a.status is .UpdateAvailable { c_amber() } else { c_muted() })
+            }))
+        }
+        v.row("acts", ui.Box { w: .Fixed { pt: 145.0 }, gap: 6.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "vers", "Versions", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .OpenDetailInstalled(idx))
+            ui.kit.button(mut v, "rem", "Remove", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Uninstall(a.id.clone()))
+        }
+    }
+}
+
+priv fn draw_browse(mut v: ui.View<Msg>, s: AppState) {
+    let field_st = v.style(ui.Style {
+        bg: .Some(c_bg_card())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        color: .Some(c_text())
+    })
+
+    v.col("browse", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(20.0, 14.0), gap: 10.0 }) { mut v =>
+        v.row("search_bar", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.field("browse_q", "Search CurseForge WoW addons (Questie, Details, DBM, Plater)...", s.search_text, ui.FieldSpec { style: field_st }) { move next =>
+                .SetSearchText(move next)
+            }
+            cf_cta_button(mut v, "go_search", if s.browse_loading { "Searching..." } else { "Search" }, s.browse_loading, .RunSearch)
+        }
+
+        v.row("sort_bar", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            v.text("sl", "Sort:", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(c_faint()) }))
+            for i in 0..ALL_SORTS.len() {
+                let sf = ALL_SORTS[i]
+                filter_chip(mut v, "s_$i", sf.label(), s.browse_sort == sf, .SetSort(sf))
+            }
+            v.space()
+            v.text("tot", "${s.browse_total} addons found", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_faint()) }))
+        }
+
+        v.row("cat_bar", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            for i in 0..8u64 {
+                let cat = WOW_CATEGORIES[i]
+                filter_chip(mut v, "c_$i", cat.name, s.browse_category == cat.id, .SetCategory(cat.id))
+            }
+        }
+
+        v.scroll("browse_list", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+            if s.browse_loading && s.browse_results.is_empty() {
+                v.text("loading", "Loading CurseForge catalog...", v.style(ui.Style { color: .Some(c_muted()) }))
+            } else if s.browse_results.is_empty() {
+                v.text("none", "No addons found. Try another keyword or click Search.", v.style(ui.Style { color: .Some(c_muted()) }))
+            } else {
+                for i in 0..s.browse_results.len() {
+                    draw_browse_card(mut v, s, i)
+                }
+            }
+        }
+
+        let total_pages = if s.browse_total == 0 { 1u64 } else { (s.browse_total + 19) / 20 }
+        v.row("pager", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "prev", "Previous", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: s.browse_page == 0 || s.browse_loading }, .Dark, .PrevPage)
+            v.text("pg", "Page ${s.browse_page + 1} of $total_pages", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+            ui.kit.button(mut v, "next", "Next", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: s.browse_page + 1 >= total_pages || s.browse_loading }, .Dark, .NextPage)
+        }
+    }
+}
+
+priv fn draw_browse_card(mut v: ui.View<Msg>, s: AppState, idx: u64) {
+    let m = s.browse_results[idx]
+    let inst = is_mod_installed(s, m.id)
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_bg_card())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 8.0
+        pad: ui.Insets.xy(14.0, 11.0)
+    })
+
+    v.row_ix(idx, ui.Box { w: .Fill, gap: 14.0, align: .Center, style: card_st }) { mut v =>
+        draw_addon_icon(mut v, s, "ico", m.name, m.icon_url, 54.0)
+        v.col("info", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            v.text("nm", m.name, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
+            v.text("sum", m.summary, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+            v.row("meta", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.text("au", "by ${m.authors}", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_faint()) }))
+                ui.kit.badge(mut v, "dl", "${format_downloads(m.download_count)} Downloads", .Neutral, .Dark)
+                if !m.categories.is_empty() {
+                    ui.kit.badge(mut v, "cat0", m.categories[0], .Neutral, .Dark)
+                }
+                if inst.is_some() {
+                    ui.kit.badge(mut v, "ins", "Installed", .Ok, .Dark)
+                }
+            }
+        }
+        v.row("acts", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "vers", "Versions", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .OpenDetailMod(idx))
+            match inst {
+                .Some(ia) if ia.status is .UpdateAvailable => cf_cta_button(mut v, "btn", "Update", false, .InstallBrowseMod(idx))
+                .Some(_) => ui.kit.button(mut v, "btn", "Reinstall", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .InstallBrowseMod(idx))
+                .None => cf_cta_button(mut v, "btn", "Install", false, .InstallBrowseMod(idx))
+            }
+        }
+    }
+}
+
+priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
+    let card_st = v.style(ui.Style { bg: .Some(c_bg_card()), border_w: 1.0, border: .Some(c_border()), radius: 8.0, pad: ui.Insets.all(16.0) })
+    let field_st = v.style(ui.Style { bg: .Some(c_bg_alt()), border_w: 1.0, border: .Some(c_border()), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), color: .Some(c_text()) })
+    let lbl_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_muted()) })
+
+    v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(20.0), gap: 14.0 }) { mut v =>
+        v.col("card_paths", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+            v.text("t1", "World of Warcraft Root Directory", lbl_st)
+            v.text("s1", "Folder containing _retail_, _forever_, _classic_, _classic_era_, _anniversary_, etc.", sub_st)
+            v.field("f_root", "WoW Root Path", s.settings_root, ui.FieldSpec { style: field_st }) { move next => .SetSettingsRoot(move next) }
+            v.text("t2", "CurseForge Core API Key (x-api-key)", lbl_st)
+            v.field("f_key", "CurseForge API Key", s.settings_api_key, ui.FieldSpec { style: field_st }) { move next => .SetSettingsApiKey(move next) }
+            v.row("save_row", ui.Box { w: .Hug }) { mut v =>
+                cf_cta_button(mut v, "btn_save", "Save & Re-scan WoW", false, .SaveSettings)
+            }
+        }
+
+        v.col("card_chan", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+            v.text("tc", "Preferred Release Channel", lbl_st)
+            v.row("ch_row", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                filter_chip(mut v, "ch_rel", "Release (Recommended)", s.config.release_channel == .Release, .SetChannel(.Release))
+                filter_chip(mut v, "ch_beta", "Beta", s.config.release_channel == .Beta, .SetChannel(.Beta))
+                filter_chip(mut v, "ch_alpha", "Alpha", s.config.release_channel == .Alpha, .SetChannel(.Alpha))
+            }
+        }
+
+        v.col("card_auto", ui.Box { w: .Fill, gap: 12.0, style: card_st }) { mut v =>
+            v.text("ta", "Startup & Automation", lbl_st)
+            v.col("auto_start_row", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                ui.kit.switch(mut v, "sw_autostart", "Launch WoWForge on Windows startup", s.config.auto_start, .ToggleAutoStart, .Dark)
+                v.text("as_sub", "Automatically open WoWForge when you sign in to Windows.", sub_st)
+            }
+            ui.kit.divider_h(mut v, "auto_div", .Dark)
+            v.col("auto_upd_row", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                ui.kit.switch(mut v, "sw_autoupd", "Auto-update all addons on launch", s.config.auto_update_all, .ToggleAutoUpdateAll, .Dark)
+                v.text("au_sub", "Check CurseForge and automatically update all outdated addons when WoWForge opens.", sub_st)
+            }
+        }
+
+        v.col("card_fl", ui.Box { w: .Fill, gap: 8.0, style: card_st }) { mut v =>
+            v.text("tf", "Detected WoW Flavors", lbl_st)
+            for i in 0..s.flavors.len() {
+                let f = s.flavors[i]
+                v.row_ix(i, ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 7.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(c_bg_alt()), radius: 6.0 }) }) { mut v =>
+                    draw_addon_icon(mut v, s, "fi", f.short_name, f.icon_url, 24.0)
+                    v.col("fn", ui.Box { w: .Fixed { pt: 175.0 } }) { mut v => v.text("n", f.name, lbl_st) }
+                    v.text("fp", f.addons_dir, sub_st)
+                    v.space()
+                    ui.kit.badge(mut v, "fb", if f.installed { "Detected" } else { "Not Found" }, if f.installed { .Ok } else { .Neutral }, .Dark)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_detail_panel(mut v: ui.View<Msg>, s: AppState, d: DetailView) {
+    let pnl_st = v.style(ui.Style { bg: .Some(c_bg_sidebar()), pad: ui.Insets.all(16.0) })
+    let f_short = match active_flavor(s) { .Some(f) => f.short_name, .None => "WoW" }
+
+    v.col("detail", ui.Box { w: .Fixed { pt: 340.0 }, h: .Fill, gap: 12.0, style: pnl_st }) { mut v =>
+        v.row("d_hdr", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            draw_addon_icon(mut v, s, "d_ico", d.name, d.icon_url, 48.0)
+            v.col("d_t", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.text("nm", d.name, v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
+                v.text("au", "by ${d.author}", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+            }
+            ui.kit.button(mut v, "d_close", "Close", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .CloseDetail)
+        }
+        ui.kit.divider_h(mut v, "d_div1", .Dark)
+
+        v.scroll("d_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+            if d.downloads > 0 {
+                ui.kit.badge(mut v, "d_dl", "${format_downloads(d.downloads)} Downloads", .Neutral, .Dark)
+            }
+            v.text("d_sum", if d.summary.is_empty() { "No description available." } else { d.summary }, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+            if !d.installed_folders.is_empty() {
+                let fld_st = v.style(ui.Style { bg: .Some(c_bg_alt()), radius: 6.0, pad: ui.Insets.all(10.0) })
+                v.col("d_flds", ui.Box { w: .Fill, gap: 3.0, style: fld_st }) { mut v =>
+                    v.text("fl_h", "INSTALLED FOLDERS", v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(c_faint()) }))
+                    v.text("fl_v", std.text.join(d.installed_folders, ", "), v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+                }
+            }
+            ui.kit.divider_h(mut v, "d_div2", .Dark)
+            v.text("v_hdr", "VERSIONS ($f_short)", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(c_faint()) }))
+            if d.loading_files {
+                v.text("v_load", "Loading versions from CurseForge...", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+            } else if d.files.is_empty() {
+                v.text("v_none", "No CurseForge files listed for this WoW flavor.", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+            } else {
+                let max_f = std.num.min(d.files.len(), 12u64)
+                for i in 0..max_f {
+                    let f = d.files[i]
+                    let tone: ui.kit.BadgeTone = if f.release_type == 1 { .Ok } else if f.release_type == 2 { .Warn } else { .Neutral }
+                    let date_s = if f.file_date.len() >= 10 { f.file_date[0..10] } else { f.file_date }
+                    v.row_ix(i, ui.Box { w: .Fill, pad: ui.Insets.all(9.0), gap: 8.0, align: .Center, style: v.style(ui.Style { bg: .Some(c_bg_alt()), radius: 6.0 }) }) { mut v =>
+                        v.col("fi", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                            v.text("fn", f.display_name, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
+                            v.row("fm", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                ui.kit.badge(mut v, "rel", f.release_label(), tone, .Dark)
+                                v.text("dt", date_s, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_faint()) }))
+                            }
+                        }
+                        if d.cf_mod.is_some() {
+                            cf_cta_button(mut v, "fi_btn", "Install", false, .InstallDetailFile(i))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_status_bar(mut v: ui.View<Msg>, s: AppState) {
+    let st = v.style(ui.Style {
+        bg: .Some(if s.status_is_err { c_red().with_alpha(0.18) } else { c_bg_alt() })
+        border_w: 1.0
+        border: .Some(if s.status_is_err { c_red() } else { c_border() })
+        pad: ui.Insets.xy(16.0, 6.0)
+    })
+    v.row("status_bar", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0, style: st }) { mut v =>
+        v.text("msg", s.status_msg, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(if s.status_is_err { c_red() } else { c_text() }) }))
+        v.space()
+        ui.kit.button(mut v, "dismiss", "Dismiss", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .DismissStatus)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Update (`on`)
+// ---------------------------------------------------------------------------
+
+pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .SelectTab(i) => {
+            s.tab = if i == 0 { .MyAddons } else if i == 1 { .Browse } else { .Settings }
+            if s.tab == .Browse {
+                let fid = match active_flavor(s) { .Some(f) => f.cf_version_type_id, .None => 517 }
+                if s.browse_results.is_empty() || s.browse_loaded_flavor != fid {
+                    s.browse_loading = true
+                    s.pending = .BrowseSearch
+                }
+            }
+        }
+        .SelectFlavor(idx) => {
+            if idx < s.flavors.len() && idx != s.active_flavor_idx {
+                // Save current flavor's list into cache so switching back is instant
+                if active_flavor(s) is .Some(prev) {
+                    if !s.installed.is_empty() {
+                        s.flavor_cache.insert(prev.key.clone(), s.installed.clone())
+                    }
+                }
+                s.active_flavor_idx = idx
+                s.detail = .None
+                s.browse_page = 0
+                s.browse_loaded_flavor = 0
+                s.checking_updates = false
+                s.check_seq += 1
+
+                let fl = s.flavors[idx].clone()
+                s.config.selected_flavor_key = .Some(fl.key.clone())
+
+                let had_cached = false
+                if s.flavor_cache.lookup(fl.key) is .Some(cached) {
+                    had_cached = true
+                    let cnt = cached.len()
+                    s.installed = move cached
+                    s.status_msg = "Switched to ${fl.name} ($cnt addons)"
+                    s.status_is_err = false
+                    queue_all_visible_icons(mut s)
+                } else {
+                    s.installed = []
+                    if !fl.installed {
+                        s.status_msg = "${fl.name} is not installed locally — you can still browse addons."
+                        s.status_is_err = false
+                    }
+                }
+
+                if s.tab == .Browse {
+                    s.browse_loading = true
+                    s.pending = .BrowseSearch
+                } else if !had_cached && fl.installed {
+                    s.checking_updates = true
+                    s.status_msg = "Scanning & checking updates for ${fl.name}..."
+                    s.status_is_err = false
+                    s.pending = .CheckUpdates
+                } else {
+                    s.pending = .None
+                }
+            }
+        }
+        .SetInstalledFilterText(t) => s.installed_filter_text = move t
+        .SetInstalledFilter(f) => s.installed_filter = f
+        .CheckUpdates => {
+            s.checking_updates = true
+            s.status_msg = "Checking CurseForge for updates..."
+            s.status_is_err = false
+            s.pending = .CheckUpdates
+        }
+        .UpdateAll => {
+            s.updating_all = true
+            s.status_msg = "Updating all outdated addons..."
+            s.status_is_err = false
+            s.pending = .UpdateAll
+        }
+        .UpdateInstalled(mid) => {
+            s.status_msg = "Updating addon..."
+            s.status_is_err = false
+            s.pending = .UpdateInstalled { mod_id: mid }
+        }
+        .Uninstall(aid) => {
+            // Handled via pending or immediate local scan flag in loop; store in status + remove
+            for i in 0..s.installed.len() {
+                if s.installed[i].id == aid {
+                    s.status_msg = "Uninstalling ${s.installed[i].name}..."
+                    s.status_is_err = false
+                    // Mark with Updating status so loop removes it cleanly
+                    s.installed[i].status = .Error("__uninstall__")
+                    break
+                }
+            }
+        }
+        .OpenDetailInstalled(idx) => {
+            if idx < s.installed.len() {
+                let a = s.installed[idx].clone()
+                let mid = a.curse_mod_id
+                s.detail = .Some(DetailView {
+                    mod_id: mid,
+                    name: a.name,
+                    author: a.author,
+                    summary: a.notes,
+                    website_url: a.website_url ?? "",
+                    icon_url: a.logo_url ?? "",
+                    downloads: 0,
+                    installed_folders: a.folders,
+                    cf_mod: .None,
+                    files: [],
+                    loading_files: mid.is_some(),
+                })
+                if mid is .Some(m) { s.pending = .LoadDetailFiles { mod_id: m } }
+            }
+        }
+        .OpenDetailMod(idx) => {
+            if idx < s.browse_results.len() {
+                let m = s.browse_results[idx].clone()
+                let folders = match is_mod_installed(s, m.id) { .Some(ia) => ia.folders, .None => [] }
+                let mid = m.id
+                s.detail = .Some(DetailView {
+                    mod_id: .Some(mid),
+                    name: m.name.clone(),
+                    author: m.authors.clone(),
+                    summary: m.summary.clone(),
+                    website_url: m.website_url.clone(),
+                    icon_url: m.icon_url.clone(),
+                    downloads: m.download_count,
+                    installed_folders: move folders,
+                    cf_mod: .Some(move m),
+                    files: [],
+                    loading_files: true,
+                })
+                s.pending = .LoadDetailFiles { mod_id: mid }
+            }
+        }
+        .CloseDetail => s.detail = .None
+        .SetSearchText(t) => s.search_text = move t
+        .RunSearch => {
+            s.browse_page = 0
+            s.browse_loading = true
+            s.pending = .BrowseSearch
+        }
+        .SetSort(sf) => {
+            s.browse_sort = sf
+            s.browse_page = 0
+            s.browse_loading = true
+            s.pending = .BrowseSearch
+        }
+        .SetCategory(cid) => {
+            s.browse_category = cid
+            s.browse_page = 0
+            s.browse_loading = true
+            s.pending = .BrowseSearch
+        }
+        .PrevPage => {
+            if s.browse_page > 0 {
+                s.browse_page -= 1
+                s.browse_loading = true
+                s.pending = .BrowseSearch
+            }
+        }
+        .NextPage => {
+            s.browse_page += 1
+            s.browse_loading = true
+            s.pending = .BrowseSearch
+        }
+        .InstallBrowseMod(idx) => {
+            if idx < s.browse_results.len() {
+                let m = s.browse_results[idx].clone()
+                s.status_msg = "Installing ${m.name}..."
+                s.status_is_err = false
+                s.pending = .InstallMod { cf_mod: move m, specific_file: .None }
+            }
+        }
+        .InstallDetailFile(fidx) => {
+            if s.detail is .Some(d) {
+                if d.cf_mod is .Some(m) {
+                    if fidx < d.files.len() {
+                        let f = d.files[fidx].clone()
+                        s.status_msg = "Installing ${m.name} (${f.display_name})..."
+                        s.status_is_err = false
+                        s.pending = .InstallMod { cf_mod: m.clone(), specific_file: .Some(f.clone()) }
+                    }
+                }
+            }
+        }
+        .SetSettingsRoot(t) => s.settings_root = move t
+        .SetSettingsApiKey(t) => s.settings_api_key = move t
+        .SaveSettings => {
+            s.config.wow_root = s.settings_root.trim()
+            s.config.api_key = s.settings_api_key.trim()
+            s.flavor_cache = Map.new<str, Vec<InstalledAddon>>()
+            s.installed = []
+            s.browse_loaded_flavor = 0
+            s.checking_updates = true
+            s.status_msg = "Saving settings and re-scanning WoW..."
+            s.status_is_err = false
+            s.pending = .CheckUpdates
+        }
+        .SetChannel(ch) => {
+            s.config.release_channel = ch
+            s.pending_config_save = true
+            s.status_msg = "Release channel set to ${ch.label()}"
+            s.status_is_err = false
+        }
+        .ToggleAutoStart => {
+            s.config.auto_start = !s.config.auto_start
+            s.pending_config_save = true
+            s.pending_autostart_sync = .Some(s.config.auto_start)
+            s.status_msg = if s.config.auto_start { "Enabled launch on Windows startup" } else { "Disabled launch on Windows startup" }
+            s.status_is_err = false
+        }
+        .ToggleAutoUpdateAll => {
+            s.config.auto_update_all = !s.config.auto_update_all
+            s.pending_config_save = true
+            s.status_msg = if s.config.auto_update_all { "Enabled auto-update all addons on launch" } else { "Disabled auto-update all addons on launch" }
+            s.status_is_err = false
+        }
+        .DismissStatus => s.status_msg = ""
+        .OpenAddonsFolder => {
+            s.status_msg = "Opening AddOns folder..."
+            s.status_is_err = false
+        }
+    }
+    move cmds
+}
+
+// ---------------------------------------------------------------------------
+// Background Worker (runs completely off the UI thread via Blood Channels)
+// ---------------------------------------------------------------------------
+
+priv fn run_bg_job(move job: BgJob) -> BgEvent needs { std.sys.Env, std.sys.Fs, http.Client } {
+    match move job {
+        .CheckUpdates { seq, api_key, wow_root, flavor_key, flavor_name, flavor_type_id, addons_dir, channel, flavor_installed } => {
+            if !flavor_installed {
+                return .UpdatesChecked { seq, flavor_key, result: .Ok([]), empty_dir_msg: "$flavor_name is not installed locally." }
+            }
+            let _ = wow_root
+            let scanned = scan_installed_addons(addons_dir)
+            if scanned.is_empty() {
+                return .UpdatesChecked { seq, flavor_key, result: .Ok([]), empty_dir_msg: "No addons found in $addons_dir" }
+            }
+            let res = cf_check_updates(api_key, mut scanned, flavor_type_id, channel)
+            .UpdatesChecked { seq, flavor_key, result: move res, empty_dir_msg: "" }
+        }
+        .BrowseSearch { api_key, flavor_type_id, query, category_id, sort, page } => {
+            let res = cf_search_mods(api_key, flavor_type_id, query, category_id, sort, page * 20, 20)
+            .BrowseLoaded { flavor_type_id, result: move res }
+        }
+        .InstallMod { api_key, flavor_key, flavor_name, flavor_type_id, addons_dir, channel, cf_mod, specific_file, prev_folders } => {
+            let chosen = specific_file
+            if chosen.is_none() {
+                chosen = cf_mod.best_file_for_flavor(flavor_type_id, channel)
+            }
+            if chosen.is_none() {
+                if cf_get_mod_files(api_key, cf_mod.id, flavor_type_id) is .Ok(files) {
+                    for f in files {
+                        if channel.allows(f.release_type) { chosen = .Some(f.clone()); break }
+                    }
+                    if chosen.is_none() && !files.is_empty() { chosen = .Some(files[0].clone()) }
+                }
+            }
+            match chosen {
+                .Some(file) => {
+                    match install_or_update_addon(addons_dir, cf_mod.clone(), file.clone(), prev_folders) {
+                        .Ok(folders) => {
+                            let rescanned = scan_installed_addons(addons_dir)
+                            .InstallDone { flavor_key, mod_id: cf_mod.id, mod_name: cf_mod.name, version: file.display_name, folders: move folders, rescanned: move rescanned, err: .None, recheck: false }
+                        }
+                        .Err(e) => .InstallDone { flavor_key, mod_id: cf_mod.id, mod_name: cf_mod.name, version: "", folders: [], rescanned: [], err: .Some(e), recheck: false }
+                    }
+                }
+                .None => .InstallDone { flavor_key, mod_id: cf_mod.id, mod_name: cf_mod.name, version: "", folders: [], rescanned: [], err: .Some("No compatible $flavor_name file found for ${cf_mod.name}"), recheck: false }
+            }
+        }
+        .UpdateInstalled { api_key, flavor_key, flavor_type_id, addons_dir, channel, mod_id, prev_folders } => {
+            match cf_get_mods_by_ids(api_key, [mod_id]) {
+                .Ok(mods) if !mods.is_empty() => {
+                    let cf_mod = mods[0].clone()
+                    let file_opt = cf_mod.best_file_for_flavor(flavor_type_id, channel)
+                    if file_opt.is_none() {
+                        if cf_get_mod_files(api_key, mod_id, flavor_type_id) is .Ok(files) {
+                            for f in files {
+                                if channel.allows(f.release_type) { file_opt = .Some(f.clone()); break }
+                            }
+                        }
+                    }
+                    match file_opt {
+                        .Some(file) => {
+                            match install_or_update_addon(addons_dir, cf_mod.clone(), file.clone(), prev_folders) {
+                                .Ok(folders) => {
+                                    let rescanned = scan_installed_addons(addons_dir)
+                                    .InstallDone { flavor_key, mod_id, mod_name: cf_mod.name, version: file.display_name, folders: move folders, rescanned: move rescanned, err: .None, recheck: true }
+                                }
+                                .Err(e) => .InstallDone { flavor_key, mod_id, mod_name: cf_mod.name, version: "", folders: [], rescanned: [], err: .Some(e), recheck: false }
+                            }
+                        }
+                        .None => .InstallDone { flavor_key, mod_id, mod_name: cf_mod.name, version: "", folders: [], rescanned: [], err: .Some("No compatible release file found"), recheck: false }
+                    }
+                }
+                _ => .InstallDone { flavor_key, mod_id, mod_name: "Addon", version: "", folders: [], rescanned: [], err: .Some("Failed to fetch addon metadata"), recheck: false }
+            }
+        }
+        .UpdateAll { api_key, flavor_key, flavor_type_id, addons_dir, channel, to_update } => {
+            let ok_n: u64 = 0
+            let fail_n: u64 = 0
+            for a in to_update {
+                let .Some(mid) = a.curse_mod_id else { continue }
+                if cf_get_mods_by_ids(api_key, [mid]) is .Ok(mods) {
+                    if !mods.is_empty() {
+                        let cf_mod = mods[0].clone()
+                        let fopt = cf_mod.best_file_for_flavor(flavor_type_id, channel)
+                        if fopt is .Some(f) {
+                            if install_or_update_addon(addons_dir, cf_mod, f, a.folders).is_ok() { ok_n += 1 } else { fail_n += 1 }
+                        }
+                    }
+                }
+            }
+            let rescanned = scan_installed_addons(addons_dir)
+            .UpdateAllDone { flavor_key, ok_count: ok_n, fail_count: fail_n, rescanned: move rescanned }
+        }
+        .LoadDetailFiles { api_key, flavor_type_id, mod_id } => {
+            let files: Vec<CfFile> = match cf_get_mod_files(api_key, mod_id, flavor_type_id) {
+                .Ok(fs) => move fs
+                .Err(_) => []
+            }
+            let cf_mod_opt: Option<CfMod> = match cf_get_mods_by_ids(api_key, [mod_id]) {
+                .Ok(ms) if !ms.is_empty() => .Some(ms[0].clone())
+                _ => .None
+            }
+            .DetailLoaded { mod_id, files: move files, cf_mod: move cf_mod_opt }
+        }
+        .FetchIcon { url } => {
+            let img = fetch_icon_rgba(url)
+            .IconDecoded { url, img: move img }
+        }
+    }
+}
+
+/// Pre-uploads any icons already cached as raw 64x64 RGBA before Frame 1 so repeat opens
+/// show every logo, WoW flavor crest, and addon icon immediately with zero pop-in or stutter.
+priv fn prewarm_cached_icons(mut s: AppState, mut sh: ui.Window) needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
+    let remaining: Vec<str> = []
+    for url in s.pending_icons {
+        if s.icons.contains(url) || s.failed_icons.contains(url) { continue }
+        if load_cached_icon_rgba(url) is .Some(img) {
+            let id = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+            if !id.is_none() {
+                s.icons.insert(url.clone(), id)
+                continue
+            }
+        }
+        remaining.push(url.clone())
+    }
+    s.pending_icons = move remaining
+}
+
+priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, http.Client, ui.WindowHost } {
+    let changed = false
+
+    // Persist config toggles immediately when changed
+    if s.pending_config_save {
+        s.pending_config_save = false
+        if save_config(s.config) is .Some(err) {
+            s.status_msg = err
+            s.status_is_err = true
+            changed = true
+        }
+    }
+    if s.pending_autostart_sync is .Some(en) {
+        s.pending_autostart_sync = .None
+        if set_windows_autostart(en) is .Some(err) {
+            s.config.auto_start = !en
+            let _ = save_config(s.config)
+            s.status_msg = err
+            s.status_is_err = true
+            changed = true
+        }
+    }
+
+    // Fast local-only actions (folder open, uninstall)
+    if s.status_msg == "Opening AddOns folder..." {
+        if active_flavor(s) is .Some(fl) {
+            let _ = std.sys.Fs.make_dir_all(fl.addons_dir) catch { std.sys.IoError { .. } => () }
+            let cmd = std.sys.command("explorer.exe")
+            cmd.args.push(fl.addons_dir.clone())
+            let _ = try { let _ = std.sys.Process.run(cmd)?; () } catch { _ => () }
+            s.status_msg = "Opened ${fl.addons_dir}"
+            changed = true
+        }
+    }
+
+    for i in 0..s.installed.len() {
+        if s.installed[i].status is .Error(tag) && tag == "__uninstall__" {
+            if active_flavor(s) is .Some(fl) {
+                let a = s.installed[i].clone()
+                match uninstall_addon(fl.addons_dir, a.curse_mod_id, a.folders) {
+                    .None => {
+                        let kept: Vec<InstalledAddon> = []
+                        for item in s.installed {
+                            if item.id != a.id { kept.push(item.clone()) }
+                        }
+                        s.installed = move kept
+                        s.flavor_cache.insert(fl.key.clone(), s.installed.clone())
+                        save_disk_addon_cache(s.flavor_cache)
+                        s.status_msg = "Uninstalled ${a.name}"
+                        s.status_is_err = false
+                    }
+                    .Some(err) => {
+                        s.status_msg = err
+                        s.status_is_err = true
+                    }
+                }
+                changed = true
+            }
+            break
+        }
+    }
+
+    // Pending network/disk job
+    let work = s.pending.clone()
+    s.pending = .None
+    match move work {
+        .None => {}
+        .CheckUpdates => {
+            let _ = save_config(s.config)
+            s.flavors = detect_flavors(s.config.wow_root)
+            if s.active_flavor_idx >= s.flavors.len() { s.active_flavor_idx = 0 }
+            if active_flavor(s) is .Some(fl) {
+                s.check_seq += 1
+                let ev = run_bg_job(.CheckUpdates {
+                    seq: s.check_seq,
+                    api_key: s.config.api_key.clone(),
+                    wow_root: s.config.wow_root.clone(),
+                    flavor_key: fl.key,
+                    flavor_name: fl.name,
+                    flavor_type_id: fl.cf_version_type_id,
+                    addons_dir: fl.addons_dir,
+                    channel: s.config.release_channel,
+                    flavor_installed: fl.installed,
+                })
+                apply_bg_event(mut s, mut sh, move ev)
+            } else {
+                s.checking_updates = false
+            }
+            changed = true
+        }
+        .BrowseSearch => {
+            let fid = match active_flavor(s) { .Some(f) => f.cf_version_type_id, .None => 517 }
+            let ev = run_bg_job(.BrowseSearch {
+                api_key: s.config.api_key.clone(),
+                flavor_type_id: fid,
+                query: s.search_text.clone(),
+                category_id: s.browse_category,
+                sort: s.browse_sort,
+                page: s.browse_page,
+            })
+            apply_bg_event(mut s, mut sh, move ev)
+            changed = true
+        }
+        .InstallMod { cf_mod, specific_file } => {
+            if active_flavor(s) is .Some(fl) {
+                let prev = match is_mod_installed(s, cf_mod.id) { .Some(ia) => ia.folders, .None => [] }
+                let ev = run_bg_job(.InstallMod {
+                    api_key: s.config.api_key.clone(),
+                    flavor_key: fl.key,
+                    flavor_name: fl.name,
+                    flavor_type_id: fl.cf_version_type_id,
+                    addons_dir: fl.addons_dir,
+                    channel: s.config.release_channel,
+                    cf_mod: move cf_mod,
+                    specific_file: move specific_file,
+                    prev_folders: move prev,
+                })
+                apply_bg_event(mut s, mut sh, move ev)
+            }
+            changed = true
+        }
+        .UpdateInstalled { mod_id } => {
+            if active_flavor(s) is .Some(fl) {
+                let prev = match is_mod_installed(s, mod_id) { .Some(ia) => ia.folders, .None => [] }
+                let ev = run_bg_job(.UpdateInstalled {
+                    api_key: s.config.api_key.clone(),
+                    flavor_key: fl.key,
+                    flavor_type_id: fl.cf_version_type_id,
+                    addons_dir: fl.addons_dir,
+                    channel: s.config.release_channel,
+                    mod_id,
+                    prev_folders: move prev,
+                })
+                apply_bg_event(mut s, mut sh, move ev)
+            }
+            changed = true
+        }
+        .UpdateAll => {
+            if active_flavor(s) is .Some(fl) {
+                let to_upd: Vec<InstalledAddon> = []
+                for a in s.installed {
+                    if a.status is .UpdateAvailable { to_upd.push(a.clone()) }
+                }
+                let ev = run_bg_job(.UpdateAll {
+                    api_key: s.config.api_key.clone(),
+                    flavor_key: fl.key,
+                    flavor_type_id: fl.cf_version_type_id,
+                    addons_dir: fl.addons_dir,
+                    channel: s.config.release_channel,
+                    to_update: move to_upd,
+                })
+                apply_bg_event(mut s, mut sh, move ev)
+            } else {
+                s.updating_all = false
+            }
+            changed = true
+        }
+        .LoadDetailFiles { mod_id } => {
+            let fid = match active_flavor(s) { .Some(f) => f.cf_version_type_id, .None => 517 }
+            let ev = run_bg_job(.LoadDetailFiles {
+                api_key: s.config.api_key.clone(),
+                flavor_type_id: fid,
+                mod_id,
+            })
+            apply_bg_event(mut s, mut sh, move ev)
+            changed = true
+        }
+    }
+
+    // Load up to 6 uncached icons per tick (already-cached RGBA icons were prewarmed before Frame 1!)
+    let uploaded: u64 = 0
+    while !s.pending_icons.is_empty() && uploaded < 6 {
+        let url = s.pending_icons.pop() catch { NotFound { .. } => break }
+        if s.icons.contains(url) || s.failed_icons.contains(url) { continue }
+        let ev = run_bg_job(.FetchIcon { url: move url })
+        apply_bg_event(mut s, mut sh, move ev)
+        changed = true
+        uploaded += 1
+    }
+
+    changed
+}
+
+priv fn apply_bg_event(mut s: AppState, mut sh: ui.Window, move ev: BgEvent) needs { std.sys.Env, std.sys.Fs, ui.WindowHost } {
+    match move ev {
+        .UpdatesChecked { seq, flavor_key, result, empty_dir_msg } => {
+            if seq != s.check_seq { return }
+            s.checking_updates = false
+            match move result {
+                .Ok(checked) => {
+                    s.flavor_cache.insert(flavor_key.clone(), checked.clone())
+                    save_disk_addon_cache(s.flavor_cache)
+                    if active_flavor(s) is .Some(cur) && cur.key == flavor_key {
+                        if checked.is_empty() && !empty_dir_msg.is_empty() {
+                            s.installed = []
+                            s.status_msg = empty_dir_msg
+                            s.status_is_err = false
+                        } else {
+                            let upds: u64 = 0
+                            let matched: u64 = 0
+                            for a in checked {
+                                if a.status is .UpdateAvailable { upds += 1 }
+                                if a.curse_mod_id.is_some() { matched += 1 }
+                            }
+                            let tot = checked.len()
+                            s.installed = move checked
+                            queue_all_visible_icons(mut s)
+                            prewarm_cached_icons(mut s, mut sh)
+                            let trigger_auto = s.auto_update_after_check
+                            s.auto_update_after_check = false
+                            if trigger_auto && upds > 0 {
+                                s.updating_all = true
+                                s.pending = .UpdateAll
+                                s.status_msg = "Auto-updating $upds outdated addon(s)..."
+                                s.status_is_err = false
+                            } else {
+                                s.status_msg = if upds > 0 {
+                                    "$upds update(s) available · $matched/$tot matched on CurseForge"
+                                } else {
+                                    "All $matched matched addons are up to date ($tot total)"
+                                }
+                                s.status_is_err = false
+                            }
+                        }
+                    }
+                }
+                .Err(err) => {
+                    s.status_msg = err
+                    s.status_is_err = true
+                }
+            }
+        }
+        .BrowseLoaded { flavor_type_id, result } => {
+            s.browse_loading = false
+            let active_fid = match active_flavor(s) { .Some(f) => f.cf_version_type_id, .None => 517 }
+            if active_fid != flavor_type_id { return }
+            match move result {
+                .Ok(sr) => {
+                    s.browse_results = sr.mods
+                    s.browse_total = sr.total_count
+                    s.browse_loaded_flavor = flavor_type_id
+                    queue_all_visible_icons(mut s)
+                    prewarm_cached_icons(mut s, mut sh)
+                }
+                .Err(err) => {
+                    s.status_msg = err
+                    s.status_is_err = true
+                }
+            }
+        }
+        .InstallDone { flavor_key, mod_id, mod_name, version, folders, rescanned, err, recheck } => {
+            let _ = mod_id
+            match err {
+                .None => {
+                    s.flavor_cache.insert(flavor_key.clone(), rescanned.clone())
+                    save_disk_addon_cache(s.flavor_cache)
+                    if active_flavor(s) is .Some(cur) && cur.key == flavor_key {
+                        s.installed = move rescanned
+                        queue_all_visible_icons(mut s)
+                        prewarm_cached_icons(mut s, mut sh)
+                    }
+                    s.status_msg = "Installed $mod_name ($version) — ${folders.len()} folder(s)"
+                    s.status_is_err = false
+                    if recheck { s.pending = .CheckUpdates }
+                }
+                .Some(e) => {
+                    s.status_msg = e
+                    s.status_is_err = true
+                }
+            }
+        }
+        .UpdateAllDone { flavor_key, ok_count, fail_count, rescanned } => {
+            s.updating_all = false
+            s.flavor_cache.insert(flavor_key.clone(), rescanned.clone())
+            save_disk_addon_cache(s.flavor_cache)
+            if active_flavor(s) is .Some(cur) && cur.key == flavor_key {
+                s.installed = move rescanned
+                queue_all_visible_icons(mut s)
+                prewarm_cached_icons(mut s, mut sh)
+            }
+            s.status_msg = if fail_count == 0 { "Updated $ok_count addon(s) successfully!" } else { "Updated $ok_count, $fail_count failed." }
+            s.status_is_err = fail_count > 0
+            s.pending = .CheckUpdates
+        }
+        .DetailLoaded { mod_id, files, cf_mod } => {
+            if s.detail is .Some(d_v) {
+                let d = d_v.clone()
+                if d.mod_id == .Some(mod_id) {
+                    d.loading_files = false
+                    d.files = move files
+                    if cf_mod is .Some(m) {
+                        d.downloads = m.download_count
+                        if d.summary.is_empty() { d.summary = m.summary.clone() }
+                        if !m.icon_url.is_empty() { d.icon_url = m.icon_url.clone() }
+                        d.cf_mod = .Some(move m)
+                    }
+                    s.detail = .Some(move d)
+                    queue_all_visible_icons(mut s)
+                    prewarm_cached_icons(mut s, mut sh)
+                }
+            }
+        }
+        .IconDecoded { url, img } => {
+            match img {
+                .Some(decoded) => {
+                    let id = sh.upload_image(decoded.pixels.view_of(), decoded.w.to_u64(), decoded.h.to_u64())
+                    if !id.is_none() {
+                        s.icons.insert(url, id)
+                    } else {
+                        let _ = s.failed_icons.insert(url)
+                    }
+                }
+                .None => {
+                    let _ = s.failed_icons.insert(url)
+                }
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, http.Client.Host } {
+        let sh = ui.Window.open(1280.0, 820.0, "WoWForge (Blood) — World of Warcraft Addon Manager", .Dark, .Standard {})
+        if !sh.is_open() { return 2u8 }
+
+        let app = init_state()
+        // Pre-upload all cached 64x64 RGBA icons (<2ms total) BEFORE presenting Frame 1!
+        prewarm_cached_icons(mut app, mut sh)
+
+        let w = ui.Scene.open<Msg>(512, 1280.0, 820.0)
+        let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+        let text = ui.OutlineText { advance: 7.5 }
+
+        // Present initial frame immediately with cached addons + all cached icons already uploaded
+        let init_kind = w.step_host_with(app, mut sh, draw)
+        if !(init_kind is ui.engine.FrameKind.Idle) {
+            let _ = sh.present(mut w, init_kind, w.wants_frame())
+        }
+
+        let open = true
+        while open {
+            let wait_ms: u64 = if !(app.pending is .None) || !app.pending_icons.is_empty() || app.pending_config_save || app.pending_autostart_sync.is_some() { 0u64 } else { 16u64 }
+            open = {
+                let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
+                sh.poll_inputs_with(wait_ms, mut into, mut w, mut app, text, draw, on)
+            }
+            if !open { break }
+
+            let did_work = process_effects(mut app, mut sh)
+            if did_work {
+                w.invalidate()
+            }
+            let kind = w.step_host_with(app, mut sh, draw)
+            if !(kind is ui.engine.FrameKind.Idle) {
+                let _ = sh.present(mut w, kind, w.wants_frame())
+            }
+            // Update OS pointer cursor based on hovered interactive control
+            let hov = w.hovered()
+            let cur = match w.control(hov) {
+                .Some(pick) if pick.target.action == 1u32 => ui.PointerCursor.Pointer
+                .Some(pick) if pick.target.action == 2u32 => ui.PointerCursor.Text
+                _ => ui.PointerCursor.Default
+            }
+            let _ = sh.set_cursor(cur)
+        }
+
+        sh.close()
+        0u8
+    }
+}

@@ -1,0 +1,156 @@
+namespace wowforge
+
+priv fn is_safe_zip_path(p: str) -> bool {
+    if p.is_empty() || p.starts_with("/") || p.starts_with("\\") { return false }
+    if p.contains("..") || p.contains(":") { return false }
+    true
+}
+
+priv fn is_safe_single_folder(name: str) -> bool {
+    !name.is_empty()
+        && !name.contains("/")
+        && !name.contains("\\")
+        && !name.contains("..")
+        && !name.starts_with(".")
+}
+
+/// Downloads a CurseForge addon zip, validates all entries, cleans previous folders,
+/// extracts safely into `addons_dir`, and updates `.wowforge-manifest.json`.
+pub fn install_or_update_addon(
+    addons_dir: str,
+    cf_mod: CfMod,
+    file: CfFile,
+    previous_folders: Vec<str>,
+) -> Result<Vec<str>, str> needs { std.sys.Fs, http.Client } {
+    let mk_ok = try {
+        std.sys.Fs.make_dir_all(addons_dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !mk_ok { return .Err("Failed to create AddOns directory") }
+
+    let url = file.resolved_download_url()
+    let req = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout { total_ms: 60_000 })
+        .with_max_response_bytes(64 * 1024 * 1024)
+    let resp = http.Client.execute(req) catch {
+        _ => return .Err("Download failed for ${cf_mod.name}")
+    }
+    let ok = resp.filter_status_ok() catch {
+        _ => return .Err("Download failed for ${cf_mod.name} (3rd-party download may be disabled)")
+    }
+
+    let opts = zip.Options.default()
+    let archive = zip.Archive.from_bytes_with(ok.bytes(), opts) catch {
+        _ => return .Err("Invalid ZIP archive for ${cf_mod.name}")
+    }
+
+    let entries = archive.entries()
+    let top_set: Set<str> = Set.new<str>()
+    let top_folders: Vec<str> = []
+
+    for i in 0..entries.len() {
+        let ep = entries[i].path.replace("\\", "/")
+        if !is_safe_zip_path(ep) {
+            return .Err("Archive contains unsafe path entry")
+        }
+        let slash = ep.find("/") catch { NotFound { .. } => ep.len() }
+        let first = ep[0..slash].clone()
+        if is_safe_single_folder(first) && !top_set.contains(first) {
+            let _ = top_set.insert(first.clone())
+            top_folders.push(first)
+        }
+    }
+
+    if top_folders.is_empty() {
+        return .Err("Archive contained no addon folders")
+    }
+
+    // Remove previously tracked folders before extracting
+    let manifest = load_manifest(addons_dir)
+    let to_clean: Set<str> = Set.new<str>()
+    for f in previous_folders { let _ = to_clean.insert(f.clone()) }
+    for m in manifest.addons {
+        if m.mod_id == cf_mod.id {
+            for f in m.folders { let _ = to_clean.insert(f.clone()) }
+        }
+    }
+    for f in top_folders { let _ = to_clean.insert(f.clone()) }
+
+    for f in to_clean.items_view() {
+        if is_safe_single_folder(f) {
+            let target = std.path.join(addons_dir, f)
+            let _ = std.sys.Fs.remove_tree(target) catch { std.sys.IoError { .. } => () }
+        }
+    }
+
+    // Extract entries
+    for i in 0..entries.len() {
+        let ep = entries[i].path.replace("\\", "/")
+        if ep.ends_with("/") {
+            let dir_path = std.path.join(addons_dir, ep)
+            let _ = std.sys.Fs.make_dir_all(dir_path) catch { std.sys.IoError { .. } => () }
+            continue
+        }
+        let out_path = std.path.join(addons_dir, ep)
+        if (std.path.parent(out_path) catch { NotFound { .. } => "" }) != "" {
+            let parent = std.path.parent(out_path) catch { NotFound { .. } => addons_dir }
+            let _ = std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { .. } => () }
+        }
+        let data = archive.bytes_at(i, opts) catch {
+            _ => return .Err("Failed extracting $ep")
+        }
+        let wrote = try {
+            std.sys.Fs.write(out_path, data)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !wrote { return .Err("Failed writing $ep") }
+    }
+
+    // Update manifest
+    let new_addons: Vec<ManifestAddon> = []
+    for m in manifest.addons {
+        if m.mod_id != cf_mod.id { new_addons.push(m.clone()) }
+    }
+    new_addons.push(ManifestAddon {
+        mod_id: cf_mod.id,
+        name: cf_mod.name.clone(),
+        slug: cf_mod.slug.clone(),
+        file_id: file.id,
+        file_name: file.file_name.clone(),
+        display_version: file.display_name.clone(),
+        folders: top_folders.clone(),
+        author: cf_mod.authors.clone(),
+        website_url: cf_mod.website_url.clone(),
+        logo_url: cf_mod.icon_url.clone(),
+    })
+    let _ = save_manifest(addons_dir, FlavorManifest { addons: move new_addons })
+    .Ok(move top_folders)
+}
+
+pub fn uninstall_addon(addons_dir: str, curse_mod_id: Option<u64>, folders: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for f in folders {
+        if is_safe_single_folder(f) {
+            let target = std.path.join(addons_dir, f)
+            let err: Option<str> = try {
+                std.sys.Fs.remove_tree(target)?
+                .None
+            } catch {
+                std.sys.IoError { .. } => .Some("Failed removing folder $f")
+            }
+            if err.is_some() { return err }
+        }
+    }
+    if curse_mod_id is .Some(mid) {
+        let manifest = load_manifest(addons_dir)
+        let kept: Vec<ManifestAddon> = []
+        for m in manifest.addons {
+            if m.mod_id != mid { kept.push(m.clone()) }
+        }
+        let _ = save_manifest(addons_dir, FlavorManifest { addons: move kept })
+    }
+    .None
+}

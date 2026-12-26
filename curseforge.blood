@@ -1,0 +1,675 @@
+namespace wowforge
+
+pub const API_BASE: str = "https://api.curseforge.com/v1"
+pub const WOW_GAME_ID: u64 = 1u64
+pub const WOW_ADDONS_CLASS_ID: u64 = 1u64
+
+@derive(Copy, Eq, Show)
+pub enum SortField {
+    Popularity,
+    Featured,
+    LastUpdated,
+    TotalDownloads,
+    Name,
+}
+
+pub fn SortField.id(s: SortField) -> u64 {
+    match s {
+        .Featured => 1
+        .Popularity => 2
+        .LastUpdated => 3
+        .Name => 4
+        .TotalDownloads => 6
+    }
+}
+
+pub fn SortField.order(s: SortField) -> str {
+    match s {
+        .Name => "asc"
+        _ => "desc"
+    }
+}
+
+pub fn SortField.label(s: SortField) -> str {
+    match s {
+        .Popularity => "Popular"
+        .Featured => "Featured"
+        .LastUpdated => "Updated"
+        .TotalDownloads => "Downloads"
+        .Name => "Name"
+    }
+}
+
+pub const ALL_SORTS: [SortField; 5] = [
+    SortField.Popularity,
+    SortField.Featured,
+    SortField.LastUpdated,
+    SortField.TotalDownloads,
+    SortField.Name,
+]
+
+pub struct WowCategory {
+    pub id: u64 // 0 means All
+    pub name: str
+}
+
+pub const WOW_CATEGORIES: [WowCategory; 14] = [
+    WowCategory { id: 0, name: "All" },
+    WowCategory { id: 1019, name: "Combat" },
+    WowCategory { id: 1014, name: "Boss Encounters" },
+    WowCategory { id: 1002, name: "Auction & Economy" },
+    WowCategory { id: 1009, name: "Bags & Inventory" },
+    WowCategory { id: 1011, name: "Map & Minimap" },
+    WowCategory { id: 1013, name: "Quests & Leveling" },
+    WowCategory { id: 1016, name: "Unit Frames" },
+    WowCategory { id: 1018, name: "Action Bars" },
+    WowCategory { id: 1005, name: "Buffs & Debuffs" },
+    WowCategory { id: 1001, name: "Chat" },
+    WowCategory { id: 1004, name: "PvP" },
+    WowCategory { id: 1015, name: "Professions" },
+    WowCategory { id: 1055, name: "Tooltip" },
+]
+
+pub struct CfFile {
+    pub id: u64
+    pub mod_id: u64
+    pub display_name: str
+    pub file_name: str
+    pub release_type: u64
+    pub file_date: str
+    pub download_url: str
+    pub flavor_type_ids: Vec<u64>
+    pub module_names: Vec<str>
+}
+
+pub fn CfFile.resolved_download_url(f: CfFile) -> str {
+    if !f.download_url.is_empty() { return f.download_url.clone() }
+    let hi = f.id / 1000
+    let lo = f.id % 1000
+    let enc = url_encode(f.file_name)
+    "https://edge.forgecdn.net/files/$hi/$lo/$enc"
+}
+
+pub fn CfFile.release_label(f: CfFile) -> str {
+    if f.release_type == 1 { return "Release" }
+    if f.release_type == 2 { return "Beta" }
+    if f.release_type == 3 { return "Alpha" }
+    "Other"
+}
+
+pub struct CfMod {
+    pub id: u64
+    pub name: str
+    pub slug: str
+    pub summary: str
+    pub download_count: u64
+    pub website_url: str
+    pub icon_url: str
+    pub authors: str
+    pub categories: Vec<str>
+    pub latest_files: Vec<CfFile>
+}
+
+pub fn CfMod.best_file_for_flavor(m: CfMod, flavor_type_id: u64, channel: ReleaseChannel) -> Option<CfFile> {
+    let best: Option<CfFile> = .None
+    for f in m.latest_files {
+        let matches_flavor = false
+        for tid in f.flavor_type_ids {
+            if tid == flavor_type_id { matches_flavor = true; break }
+        }
+        if !matches_flavor || !channel.allows(f.release_type) { continue }
+        let replace = match best {
+            .None => true
+            .Some(prev) => f.file_date > prev.file_date
+        }
+        if replace { best = .Some(f.clone()) }
+    }
+    best
+}
+
+pub struct SearchResult {
+    pub mods: Vec<CfMod>
+    pub total_count: u64
+}
+
+pub struct FpMatch {
+    pub mod_id: u64
+    pub file_id: u64
+    pub module_names: Vec<str>
+}
+
+pub fn format_downloads(count: u64) -> str {
+    if count >= 1_000_000 {
+        let whole = count / 1_000_000
+        let tenths = (count % 1_000_000) / 100_000
+        "$whole.${tenths}M"
+    } else if count >= 1_000 {
+        let whole = count / 1_000
+        let tenths = (count % 1_000) / 100
+        "$whole.${tenths}K"
+    } else {
+        "$count"
+    }
+}
+
+pub fn url_encode(input: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.with_capacity(input.len() + 16)
+    for i in 0..input.len() {
+        let b = input.byte(i)
+        let safe = (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || (b >= 48u8 && b <= 57u8)
+            || b == 45u8 || b == 95u8 || b == 46u8 || b == 126u8
+        if safe {
+            out.push_byte(b)
+        } else if b == 32u8 {
+            out.push_str("%20")
+        } else {
+            out.push_byte(37u8) // '%'
+            out.push_byte(hex.byte((b >> 4u8).to_u64()))
+            out.push_byte(hex.byte((b & 15u8).to_u64()))
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => input }
+}
+
+priv fn parse_cf_file(c: std.json.Cursor) -> CfFile {
+    let id = c.u64_or("id", 0) catch { std.json.Bad { .. } => 0 }
+    let mod_id = c.u64_or("modId", 0) catch { std.json.Bad { .. } => 0 }
+    let display_name = c.str_or("displayName", "") catch { std.json.Bad { .. } => "" }
+    let file_name = c.str_or("fileName", "") catch { std.json.Bad { .. } => "" }
+    let release_type = c.u64_or("releaseType", 1) catch { std.json.Bad { .. } => 1 }
+    let file_date = c.str_or("fileDate", "") catch { std.json.Bad { .. } => "" }
+    let download_url = c.str_or("downloadUrl", "") catch { std.json.Bad { .. } => "" }
+
+    let flavor_type_ids: Vec<u64> = []
+    if (c.opt_field("sortableGameVersions") catch { std.json.Bad { .. } => .None }) is .Some(arr_v) {
+        let arr = arr_v
+        while (arr.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(elem) {
+            if (elem.opt_u64("gameVersionTypeId") catch { std.json.Bad { .. } => .None }) is .Some(tid) {
+                flavor_type_ids.push(tid)
+            }
+        }
+    }
+
+    let module_names: Vec<str> = []
+    if (c.opt_field("modules") catch { std.json.Bad { .. } => .None }) is .Some(arr_v) {
+        let arr = arr_v
+        while (arr.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(elem) {
+            let nm = elem.str_or("name", "") catch { std.json.Bad { .. } => "" }
+            if !nm.is_empty() { module_names.push(nm) }
+        }
+    }
+
+    CfFile {
+        id,
+        mod_id,
+        display_name,
+        file_name,
+        release_type,
+        file_date,
+        download_url,
+        flavor_type_ids: move flavor_type_ids,
+        module_names: move module_names,
+    }
+}
+
+priv fn parse_cf_mod(c: std.json.Cursor) -> CfMod {
+    let id = c.u64_or("id", 0) catch { std.json.Bad { .. } => 0 }
+    let name = c.str_or("name", "") catch { std.json.Bad { .. } => "" }
+    let slug = c.str_or("slug", "") catch { std.json.Bad { .. } => "" }
+    let summary = c.str_or("summary", "") catch { std.json.Bad { .. } => "" }
+    let download_count = c.u64_or("downloadCount", 0) catch { std.json.Bad { .. } => 0 }
+
+    let website_url = ""
+    if (c.opt_field("links") catch { std.json.Bad { .. } => .None }) is .Some(links) {
+        website_url = links.str_or("websiteUrl", "") catch { std.json.Bad { .. } => "" }
+    }
+    if website_url.is_empty() && !slug.is_empty() {
+        website_url = "https://www.curseforge.com/wow/addons/$slug"
+    }
+
+    let icon_url = ""
+    if (c.opt_field("logo") catch { std.json.Bad { .. } => .None }) is .Some(logo) {
+        icon_url = logo.str_or("thumbnailUrl", "") catch { std.json.Bad { .. } => "" }
+        if icon_url.is_empty() {
+            icon_url = logo.str_or("url", "") catch { std.json.Bad { .. } => "" }
+        }
+    }
+
+    let author_list: Vec<str> = []
+    if (c.opt_field("authors") catch { std.json.Bad { .. } => .None }) is .Some(arr_v) {
+        let arr = arr_v
+        while (arr.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(elem) {
+            let nm = elem.str_or("name", "") catch { std.json.Bad { .. } => "" }
+            if !nm.is_empty() { author_list.push(nm) }
+        }
+    }
+    let authors = if author_list.is_empty() { "Unknown" } else { std.text.join(author_list, ", ") }
+
+    let categories: Vec<str> = []
+    if (c.opt_field("categories") catch { std.json.Bad { .. } => .None }) is .Some(arr_v) {
+        let arr = arr_v
+        while (arr.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(elem) {
+            let nm = elem.str_or("name", "") catch { std.json.Bad { .. } => "" }
+            if !nm.is_empty() { categories.push(nm) }
+        }
+    }
+
+    let latest_files: Vec<CfFile> = []
+    if (c.opt_field("latestFiles") catch { std.json.Bad { .. } => .None }) is .Some(arr_v) {
+        let arr = arr_v
+        while (arr.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(elem) {
+            latest_files.push(parse_cf_file(elem))
+        }
+    }
+
+    CfMod {
+        id,
+        name,
+        slug,
+        summary,
+        download_count,
+        website_url,
+        icon_url,
+        authors,
+        categories: move categories,
+        latest_files: move latest_files,
+    }
+}
+
+priv fn cf_get(api_key: str, url: str) -> Result<Vec<u8>, str> needs { http.Client } {
+    if api_key.trim().is_empty() {
+        return .Err("CurseForge API key is missing. Set it in Settings.")
+    }
+    let req = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout { total_ms: 20_000 })
+        .with_max_response_bytes(16 * 1024 * 1024)
+        .with_header("x-api-key", api_key) catch { _ => return .Err("Invalid API key header") }
+    let req2 = req.with_header("Accept", "application/json") catch { _ => return .Err("Invalid Accept header") }
+
+    let resp = http.Client.execute(req2) catch {
+        _ => return .Err("CurseForge HTTP request failed")
+    }
+    let ok = resp.filter_status_ok() catch {
+        _ => return .Err("CurseForge returned HTTP error status")
+    }
+    let out: Vec<u8> = []
+    let slice = ok.bytes()
+    for i in 0..slice.len() { out.push(slice[i]) }
+    .Ok(move out)
+}
+
+priv fn cf_post_json(api_key: str, url: str, body_json: str) -> Result<Vec<u8>, str> needs { http.Client } {
+    if api_key.trim().is_empty() {
+        return .Err("CurseForge API key is missing.")
+    }
+    let req = http.ClientRequest.post(url)
+        .with_timeout(http.ClientTimeout { total_ms: 20_000 })
+        .with_max_response_bytes(16 * 1024 * 1024)
+        .with_json_body(body_json)
+        .with_header("x-api-key", api_key) catch { _ => return .Err("Invalid API key header") }
+    let req2 = req.with_header("Accept", "application/json") catch { _ => return .Err("Invalid Accept header") }
+
+    let resp = http.Client.execute(req2) catch {
+        _ => return .Err("CurseForge POST request failed")
+    }
+    let ok = resp.filter_status_ok() catch {
+        _ => return .Err("CurseForge POST returned HTTP error")
+    }
+    let out: Vec<u8> = []
+    let slice = ok.bytes()
+    for i in 0..slice.len() { out.push(slice[i]) }
+    .Ok(move out)
+}
+
+pub fn cf_search_mods(
+    api_key: str,
+    flavor_type_id: u64,
+    query: str,
+    category_id: u64,
+    sort: SortField,
+    index: u64,
+    page_size: u64,
+) -> Result<SearchResult, str> needs { http.Client } {
+    let sid = sort.id()
+    let ord = sort.order()
+    let url = "$API_BASE/mods/search?gameId=$WOW_GAME_ID&classId=$WOW_ADDONS_CLASS_ID&gameVersionTypeId=$flavor_type_id&sortField=$sid&sortOrder=$ord&index=$index&pageSize=$page_size"
+    if !query.trim().is_empty() {
+        let enc = url_encode(query.trim())
+        url = "$url&searchFilter=$enc"
+    }
+    if category_id > 0 {
+        url = "$url&categoryId=$category_id"
+    }
+
+    let bytes = match cf_get(api_key, url) {
+        .Ok(b) => move b
+        .Err(e) => return .Err(e)
+    }
+
+    let root = std.json.Cursor.new(bytes.view_of())
+    let mods: Vec<CfMod> = []
+    if (root.opt_field("data") catch { std.json.Bad { .. } => .None }) is .Some(arr_v) {
+        let arr = arr_v
+        while (arr.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(elem) {
+            mods.push(parse_cf_mod(elem))
+        }
+    }
+    let total: u64 = 0
+    if (root.opt_field("pagination") catch { std.json.Bad { .. } => .None }) is .Some(pag) {
+        total = pag.u64_or("totalCount", mods.len()) catch { std.json.Bad { .. } => mods.len() }
+    }
+    .Ok(SearchResult { mods: move mods, total_count: total })
+}
+
+pub fn cf_get_mods_by_ids(api_key: str, mod_ids: Vec<u64>) -> Result<Vec<CfMod>, str> needs { http.Client } {
+    if mod_ids.is_empty() { return .Ok([]) }
+    let parts: Vec<str> = []
+    for id in mod_ids { parts.push("$id") }
+    let joined = std.text.join(parts, ",")
+    let body = "{\"modIds\":[$joined]}"
+    let bytes = match cf_post_json(api_key, "$API_BASE/mods", body) {
+        .Ok(b) => move b
+        .Err(e) => return .Err(e)
+    }
+
+    let root = std.json.Cursor.new(bytes.view_of())
+    let mods: Vec<CfMod> = []
+    if (root.opt_field("data") catch { std.json.Bad { .. } => .None }) is .Some(arr_v) {
+        let arr = arr_v
+        while (arr.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(elem) {
+            mods.push(parse_cf_mod(elem))
+        }
+    }
+    .Ok(move mods)
+}
+
+pub fn cf_match_fingerprints(api_key: str, fps: Vec<u32>) -> Result<Vec<FpMatch>, str> needs { http.Client } {
+    if fps.is_empty() { return .Ok([]) }
+    let parts: Vec<str> = []
+    for fp in fps { parts.push("$fp") }
+    let joined = std.text.join(parts, ",")
+    let body = "{\"fingerprints\":[$joined]}"
+    let bytes = match cf_post_json(api_key, "$API_BASE/fingerprints/$WOW_GAME_ID", body) {
+        .Ok(b) => move b
+        .Err(e) => return .Err(e)
+    }
+
+    let root = std.json.Cursor.new(bytes.view_of())
+    let out: Vec<FpMatch> = []
+    if (root.opt_field("data") catch { std.json.Bad { .. } => .None }) is .Some(data) {
+        if (data.opt_field("exactMatches") catch { std.json.Bad { .. } => .None }) is .Some(arr_v) {
+            let arr = arr_v
+            while (arr.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(elem) {
+                let mid = elem.u64_or("id", 0) catch { std.json.Bad { .. } => 0 }
+                if (elem.opt_field("file") catch { std.json.Bad { .. } => .None }) is .Some(fcur) {
+                    let f = parse_cf_file(fcur)
+                    out.push(FpMatch { mod_id: mid, file_id: f.id, module_names: f.module_names })
+                }
+            }
+        }
+    }
+    .Ok(move out)
+}
+
+pub fn cf_get_mod_files(api_key: str, mod_id: u64, flavor_type_id: u64) -> Result<Vec<CfFile>, str> needs { http.Client } {
+    let url = "$API_BASE/mods/$mod_id/files?gameVersionTypeId=$flavor_type_id&pageSize=20"
+    let bytes = match cf_get(api_key, url) {
+        .Ok(b) => move b
+        .Err(e) => return .Err(e)
+    }
+    let root = std.json.Cursor.new(bytes.view_of())
+    let files: Vec<CfFile> = []
+    if (root.opt_field("data") catch { std.json.Bad { .. } => .None }) is .Some(arr_v) {
+        let arr = arr_v
+        while (arr.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(elem) {
+            files.push(parse_cf_file(elem))
+        }
+    }
+    .Ok(move files)
+}
+
+priv fn has_ascii_digit(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 { return true }
+    }
+    false
+}
+
+priv fn version_needs_update(installed: str, latest_display: str, latest_file: str) -> bool {
+    let clean = installed.trim().clone()
+    while !clean.is_empty() && (clean.starts_with("#") || clean.starts_with("v") || clean.starts_with("V")) {
+        clean = clean[1..clean.len()].clone()
+    }
+    let low = to_ascii_lower(clean)
+    if low.is_empty() || low == "unknown" { return false }
+
+    let disp = to_ascii_lower(latest_display.trim())
+    let file = to_ascii_lower(latest_file.trim())
+    if !has_ascii_digit(disp) && !has_ascii_digit(file) { return false }
+    !disp.contains(low) && !file.contains(low)
+}
+
+/// Checks CurseForge for updates on all locally scanned addons (fingerprints + exact folder search + channel filtering).
+pub fn cf_check_updates(
+    api_key: str,
+    mut addons: Vec<InstalledAddon>,
+    flavor_type_id: u64,
+    channel: ReleaseChannel,
+) -> Result<Vec<InstalledAddon>, str> needs { http.Client } {
+    if api_key.trim().is_empty() {
+        return .Err("CurseForge API key is missing. Set it in Settings.")
+    }
+
+    // 1) Fingerprint matching for exact file IDs
+    let fps: Vec<u32> = []
+    for a in addons {
+        if a.installed_file_id.is_none() {
+            if a.fingerprint is .Some(fp) { fps.push(fp) }
+        }
+    }
+    if !fps.is_empty() {
+        if cf_match_fingerprints(api_key, fps) is .Ok(matches) {
+            for m in matches {
+                for i in 0..addons.len() {
+                    let matched_id = addons[i].curse_mod_id == .Some(m.mod_id)
+                    let matched_mod = false
+                    let target = to_ascii_lower(addons[i].primary_folder)
+                    for mn in m.module_names {
+                        if to_ascii_lower(mn) == target { matched_mod = true; break }
+                    }
+                    if matched_id || (addons[i].curse_mod_id.is_none() && matched_mod) {
+                        addons[i].curse_mod_id = .Some(m.mod_id)
+                        addons[i].installed_file_id = .Some(m.file_id)
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) Targeted search for still-unmatched local addons
+    for i in 0..addons.len() {
+        if addons[i].curse_mod_id.is_some() { continue }
+        let target = to_ascii_lower(addons[i].primary_folder)
+        let name_low = to_ascii_lower(addons[i].name)
+        if cf_search_mods(api_key, flavor_type_id, addons[i].primary_folder, 0, .Popularity, 0, 5) is .Ok(sr) {
+            for cand in sr.mods {
+                let ok = to_ascii_lower(cand.slug) == target
+                    || to_ascii_lower(cand.name) == name_low
+                    || to_ascii_lower(cand.name) == target
+                if !ok {
+                    for f in cand.latest_files {
+                        for mn in f.module_names {
+                            if to_ascii_lower(mn) == target { ok = true; break }
+                        }
+                        if ok { break }
+                    }
+                }
+                if ok {
+                    addons[i].curse_mod_id = .Some(cand.id)
+                    if addons[i].website_url.is_none() && !cand.website_url.is_empty() {
+                        addons[i].website_url = .Some(cand.website_url.clone())
+                    }
+                    if addons[i].logo_url.is_none() && !cand.icon_url.is_empty() {
+                        addons[i].logo_url = .Some(cand.icon_url.clone())
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    // 3) Batch-fetch full metadata for matched mods
+    let id_set: Set<u64> = Set.new<u64>()
+    let ids: Vec<u64> = []
+    for a in addons {
+        if a.curse_mod_id is .Some(mid) {
+            if !id_set.contains(mid) {
+                let _ = id_set.insert(mid)
+                ids.push(mid)
+            }
+        }
+    }
+    let mods = match cf_get_mods_by_ids(api_key, ids) {
+        .Ok(ms) => move ms
+        .Err(e) => return .Err(e)
+    }
+
+    for i in 0..addons.len() {
+        let .Some(mid) = addons[i].curse_mod_id else {
+            addons[i].status = .LocalOnly
+            continue
+        }
+        let found_mod: Option<CfMod> = .None
+        for m in mods {
+            if m.id == mid { found_mod = .Some(m.clone()); break }
+        }
+        let .Some(cf_mod) = found_mod else { continue }
+
+        if addons[i].author.is_empty() || addons[i].author == "Unknown" {
+            addons[i].author = cf_mod.authors.clone()
+        }
+        if addons[i].notes.is_empty() {
+            addons[i].notes = cf_mod.summary.clone()
+        }
+        if !cf_mod.website_url.is_empty() {
+            addons[i].website_url = .Some(cf_mod.website_url.clone())
+        }
+        if !cf_mod.icon_url.is_empty() {
+            addons[i].logo_url = .Some(cf_mod.icon_url.clone())
+        }
+
+        let best = cf_mod.best_file_for_flavor(flavor_type_id, channel)
+        if best.is_none() {
+            if cf_get_mod_files(api_key, mid, flavor_type_id) is .Ok(files) {
+                for f in files {
+                    if channel.allows(f.release_type) { best = .Some(f.clone()); break }
+                }
+                if best.is_none() && !files.is_empty() {
+                    let any_allowed = false
+                    for f in files { if channel.allows(f.release_type) { any_allowed = true } }
+                    if !any_allowed { best = .Some(files[0].clone()) }
+                }
+            }
+        }
+
+        if best is .Some(latest) {
+            addons[i].latest_file_id = .Some(latest.id)
+            addons[i].latest_version = .Some(latest.display_name.clone())
+            addons[i].latest_file_name = .Some(latest.file_name.clone())
+            addons[i].latest_download_url = .Some(latest.resolved_download_url())
+
+            let needs_upd = match addons[i].installed_file_id {
+                .Some(inst_id) => inst_id != latest.id
+                .None => version_needs_update(addons[i].installed_version, latest.display_name, latest.file_name)
+            }
+            addons[i].status = if needs_upd { .UpdateAvailable } else { .UpToDate }
+        } else {
+            addons[i].status = .UpToDate
+        }
+    }
+
+    // Sort: updates first, then up-to-date, then local-only
+    let updates: Vec<InstalledAddon> = []
+    let ok_list: Vec<InstalledAddon> = []
+    let local_list: Vec<InstalledAddon> = []
+    for a in addons {
+        match a.status {
+            .UpdateAvailable => updates.push(a.clone())
+            .LocalOnly => local_list.push(a.clone())
+            _ => ok_list.push(a.clone())
+        }
+    }
+    let sorted: Vec<InstalledAddon> = []
+    for a in updates { sorted.push(a.clone()) }
+    for a in ok_list { sorted.push(a.clone()) }
+    for a in local_list { sorted.push(a.clone()) }
+    .Ok(move sorted)
+}
+
+/// Fetches a CurseForge addon icon (cached on disk in `%APPDATA%\wowforge\icons`),
+/// decodes PNG/JPEG/WebP, and resamples it to `64x64` RGBA for GPU upload.
+/// Fast-path: loads an already-decoded 64x64 RGBA icon from disk cache (16 KB, zero decode/resample).
+pub fn load_cached_icon_rgba(url: str) -> Option<image.Image> needs { std.sys.Env, std.sys.Fs } {
+    if url.trim().is_empty() { return .None }
+    let hash = murmur2_raw(std.bytes.of_str(url).view_of(), 1u32)
+    let rgba_file = std.path.join(icons_cache_dir(), "rgba_${hash}.raw")
+    let px = std.sys.Fs.read(rgba_file) catch { std.sys.IoError { .. } => return .None }
+    if px.len() != 64u64 * 64u64 * 4u64 { return .None }
+    .Some(image.Image { w: 64u32, h: 64u32, pixels: move px })
+}
+
+/// Fetches a CurseForge addon icon (or local flavor crest), decodes PNG/JPEG/WebP,
+/// resamples to 64x64 RGBA, and caches the raw RGBA on disk for <1ms repeat loads.
+pub fn fetch_icon_rgba(url: str) -> Option<image.Image> needs { std.sys.Env, std.sys.Fs, http.Client } {
+    if url.trim().is_empty() { return .None }
+    if load_cached_icon_rgba(url) is .Some(cached) {
+        return .Some(move cached)
+    }
+
+    let raw: Vec<u8> = []
+    if url.starts_with("local:") {
+        let name = url[6..url.len()].clone()
+        let p1 = std.path.join(std.path.join(appdata_dir(), "flavors"), name)
+        raw = std.sys.Fs.read(p1) catch { std.sys.IoError { .. } => [] }
+        if raw.is_empty() {
+            let p2 = std.path.join(std.path.join("assets", "flavors"), name)
+            raw = std.sys.Fs.read(p2) catch { std.sys.IoError { .. } => [] }
+        }
+        if raw.is_empty() { return .None }
+    } else {
+        let cache_dir = icons_cache_dir()
+        let hash = murmur2_raw(std.bytes.of_str(url).view_of(), 1u32)
+        let cache_file = std.path.join(cache_dir, "cf_${hash}.img")
+        raw = std.sys.Fs.read(cache_file) catch { std.sys.IoError { .. } => [] }
+        if raw.is_empty() {
+            let req = http.ClientRequest.get(url)
+                .with_timeout(http.ClientTimeout { total_ms: 10_000 })
+                .with_max_response_bytes(2 * 1024 * 1024)
+            let resp = http.Client.execute(req) catch { _ => return .None }
+            let ok = resp.filter_status_ok() catch { _ => return .None }
+            let slice = ok.bytes()
+            for i in 0..slice.len() { raw.push(slice[i]) }
+            if raw.is_empty() { return .None }
+            let _ = std.sys.Fs.make_dir_all(cache_dir) catch { std.sys.IoError { .. } => () }
+            let _ = std.sys.Fs.write(cache_file, raw.clone()) catch { std.sys.IoError { .. } => () }
+        }
+    }
+
+    let decoded = image.decode(raw.view_of(), image.Caps.default()) catch { _ => return .None }
+    let resized = image.resample(decoded, 64u32, 64u32, .Bilinear) catch { _ => return .None }
+
+    // Save raw 64x64 RGBA cache for instant repeat opens
+    if resized.w == 64u32 && resized.h == 64u32 && resized.pixels.len() == 64u64 * 64u64 * 4u64 {
+        let cache_dir = icons_cache_dir()
+        let hash = murmur2_raw(std.bytes.of_str(url).view_of(), 1u32)
+        let rgba_file = std.path.join(cache_dir, "rgba_${hash}.raw")
+        let _ = std.sys.Fs.make_dir_all(cache_dir) catch { std.sys.IoError { .. } => () }
+        let _ = std.sys.Fs.write(rgba_file, resized.pixels.clone()) catch { std.sys.IoError { .. } => () }
+    }
+
+    .Some(move resized)
+}

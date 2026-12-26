@@ -1,0 +1,177 @@
+namespace wowforge
+
+@derive(Copy, Eq, Show)
+pub enum ReleaseChannel {
+    Release,
+    Beta,
+    Alpha,
+}
+
+pub fn ReleaseChannel.label(ch: ReleaseChannel) -> str {
+    match ch {
+        .Release => "Release"
+        .Beta => "Beta"
+        .Alpha => "Alpha"
+    }
+}
+
+pub fn ReleaseChannel.allows(ch: ReleaseChannel, cf_release_type: u64) -> bool {
+    match ch {
+        .Release => cf_release_type == 1
+        .Beta => cf_release_type <= 2
+        .Alpha => cf_release_type <= 3
+    }
+}
+
+pub fn ReleaseChannel.from_str(s: str) -> ReleaseChannel {
+    if s == "Beta" { return .Beta }
+    if s == "Alpha" { return .Alpha }
+    .Release
+}
+
+@derive(std.Json)
+pub struct ConfigFile {
+    pub api_key: str = ""
+    pub wow_root: str = ""
+    pub release_channel: str = "Release"
+    pub selected_flavor_key: Option<str> = .None
+    pub auto_start: bool = false
+    pub auto_update_all: bool = false
+}
+
+pub struct AppConfig {
+    pub api_key: str
+    pub wow_root: str
+    pub release_channel: ReleaseChannel
+    pub selected_flavor_key: Option<str>
+    pub auto_start: bool
+    pub auto_update_all: bool
+}
+
+pub fn appdata_dir() -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("APPDATA") ?? "."
+    std.path.join(base, "wowforge")
+}
+
+pub fn config_path() -> str needs { std.sys.Env } {
+    std.path.join(appdata_dir(), "config.json")
+}
+
+pub fn icons_cache_dir() -> str needs { std.sys.Env } {
+    std.path.join(appdata_dir(), "icons")
+}
+
+pub fn default_wow_root() -> str needs { std.sys.Fs } {
+    let candidates: [str; 5] = [
+        r"C:\Program Files (x86)\World of Warcraft",
+        r"C:\Program Files\World of Warcraft",
+        r"D:\World of Warcraft",
+        r"D:\Games\World of Warcraft",
+        r"E:\World of Warcraft",
+    ]
+    for c in candidates {
+        let ok = std.sys.Fs.exists(c) catch { std.sys.IoError { .. } => false }
+        if ok { return c.clone() }
+    }
+    r"C:\Program Files (x86)\World of Warcraft"
+}
+
+pub fn load_config() -> AppConfig needs { std.sys.Env, std.sys.Fs } {
+    let path = config_path()
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+    let parsed = if !raw.is_empty() {
+        std.json.decode<ConfigFile>(raw) catch { std.json.Bad { .. } => ConfigFile {} }
+    } else {
+        ConfigFile {}
+    }
+
+    let api_key = parsed.api_key.trim()
+    if api_key.is_empty() {
+        let env_k = std.sys.Env.var("WOWFORGE_API_KEY") ?? (std.sys.Env.var("CURSEFORGE_API_KEY") ?? "")
+        api_key = env_k.trim()
+    }
+
+    let wow_root = parsed.wow_root.trim()
+    if wow_root.is_empty() {
+        wow_root = default_wow_root()
+    }
+
+    AppConfig {
+        api_key,
+        wow_root,
+        release_channel: ReleaseChannel.from_str(parsed.release_channel),
+        selected_flavor_key: parsed.selected_flavor_key,
+        auto_start: parsed.auto_start,
+        auto_update_all: parsed.auto_update_all,
+    }
+}
+
+pub fn save_config(cfg: AppConfig) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let dir = appdata_dir()
+    let mk_err: Option<str> = try {
+        std.sys.Fs.make_dir_all(dir)?
+        .None
+    } catch {
+        std.sys.IoError { .. } => .Some("Failed to create config directory")
+    }
+    if mk_err.is_some() { return mk_err }
+
+    let file = ConfigFile {
+        api_key: cfg.api_key.clone(),
+        wow_root: cfg.wow_root.clone(),
+        release_channel: cfg.release_channel.label(),
+        selected_flavor_key: cfg.selected_flavor_key.clone(),
+        auto_start: cfg.auto_start,
+        auto_update_all: cfg.auto_update_all,
+    }
+    let raw = std.json.encode<ConfigFile>(file)
+    let pretty = std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw }
+    try {
+        std.sys.write_text(config_path(), pretty)?
+        .None
+    } catch {
+        std.sys.IoError { .. } => .Some("Failed to save config.json")
+    }
+}
+
+/// Registers or removes WoWForge in the current user's Windows startup Run key
+/// (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
+pub fn set_windows_autostart(enabled: bool) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
+    if enabled {
+        let raw_arg0 = std.sys.Env.arg(0u64) ?? ""
+        if raw_arg0.trim().is_empty() {
+            return .Some("Could not determine executable path for startup registration.")
+        }
+        let exe_path = std.sys.Fs.resolve(raw_arg0) catch { std.sys.IoError { .. } => raw_arg0.clone() }
+        let cmd = std.sys.command("reg.exe")
+        cmd.args.push("add")
+        cmd.args.push(run_key)
+        cmd.args.push("/v")
+        cmd.args.push("WoWForge")
+        cmd.args.push("/t")
+        cmd.args.push("REG_SZ")
+        cmd.args.push("/d")
+        cmd.args.push("\"$exe_path\"")
+        cmd.args.push("/f")
+        let res: Option<str> = try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status is std.sys.Exit.Code { code: 0 } { .None } else { .Some("Failed to register WoWForge on Windows startup.") }
+        } catch {
+            _ => .Some("Failed to run reg.exe for Windows startup.")
+        }
+        return res
+    }
+
+    let cmd = std.sys.command("reg.exe")
+    cmd.args.push("delete")
+    cmd.args.push(run_key)
+    cmd.args.push("/v")
+    cmd.args.push("WoWForge")
+    cmd.args.push("/f")
+    let _ = try { let _ = std.sys.Process.run(cmd)?; () } catch { _ => () }
+    .None
+}

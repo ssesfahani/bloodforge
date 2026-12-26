@@ -1,0 +1,428 @@
+namespace wowforge
+
+pub const MANIFEST_FILENAME: str = ".wowforge-manifest.json"
+
+@derive(std.Json)
+pub struct ManifestAddon {
+    pub mod_id: u64
+    pub name: str
+    pub slug: str
+    pub file_id: u64
+    pub file_name: str
+    pub display_version: str
+    pub folders: Vec<str>
+    pub author: str
+    pub website_url: str
+    pub logo_url: str = ""
+}
+
+@derive(std.Json)
+pub struct FlavorManifest {
+    pub addons: Vec<ManifestAddon> = []
+}
+
+pub fn load_manifest(addons_dir: str) -> FlavorManifest needs { std.sys.Fs } {
+    let path = std.path.join(addons_dir, MANIFEST_FILENAME)
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return FlavorManifest {}
+        std.Malformed { .. } => return FlavorManifest {}
+    }
+    std.json.decode<FlavorManifest>(raw) catch { std.json.Bad { .. } => FlavorManifest {} }
+}
+
+pub fn save_manifest(addons_dir: str, m: FlavorManifest) -> Option<str> needs { std.sys.Fs } {
+    let err: Option<str> = try {
+        std.sys.Fs.make_dir_all(addons_dir)?
+        let path = std.path.join(addons_dir, MANIFEST_FILENAME)
+        let raw = std.json.encode<FlavorManifest>(m)
+        let pretty = std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw }
+        std.sys.write_text(path, pretty)?
+        .None
+    } catch {
+        std.sys.IoError { .. } => .Some("Failed to save addon manifest")
+    }
+    err
+}
+
+@derive(std.Json, Eq, Show)
+pub enum AddonStatus {
+    UpToDate,
+    UpdateAvailable,
+    LocalOnly,
+    Updating,
+    Error(str),
+}
+
+@derive(std.Json)
+pub struct InstalledAddon {
+    pub id: str
+    pub name: str
+    pub primary_folder: str
+    pub folders: Vec<str>
+    pub installed_version: str
+    pub latest_version: Option<str>
+    pub installed_file_id: Option<u64>
+    pub latest_file_id: Option<u64>
+    pub latest_download_url: Option<str>
+    pub latest_file_name: Option<str>
+    pub author: str
+    pub notes: str
+    pub curse_mod_id: Option<u64>
+    pub website_url: Option<str>
+    pub logo_url: Option<str>
+    pub fingerprint: Option<u32>
+    pub status: AddonStatus
+}
+
+priv struct TocMeta {
+    folder_name: str
+    title: str
+    version: str
+    author: str
+    notes: str
+    curse_project_id: Option<u64>
+    dependencies: Vec<str>
+    fingerprint: Option<u32>
+}
+
+/// Strips WoW UI color/texture escape codes like `|cFF00FF00Text|r` and `|Tpath:0|t`.
+pub fn strip_wow_escapes(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    let i: u64 = 0
+    while i < input.len() {
+        let b = input.byte(i)
+        if b == 124u8 && i + 1 < input.len() {
+            let next = input.byte(i + 1)
+            if next == 99u8 || next == 67u8 { // |c / |C
+                i = std.num.min(i + 10, input.len())
+                continue
+            } else if next == 114u8 || next == 82u8 { // |r / |R
+                i += 2
+                continue
+            } else if next == 84u8 || next == 65u8 { // |T / |A
+                let close = if next == 84u8 { 116u8 } else { 97u8 }
+                i += 2
+                while i + 1 < input.len() {
+                    if input.byte(i) == 124u8 && input.byte(i + 1) == close {
+                        i += 2
+                        break
+                    }
+                    i += 1
+                }
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    let s = out.to_str() catch { std.Malformed { .. } => input }
+    s.trim()
+}
+
+priv fn parse_toc(folder_name: str, toc_path: str) -> Option<TocMeta> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(toc_path) catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let title = ""
+    let version = ""
+    let author = ""
+    let notes = ""
+    let curse_id: Option<u64> = .None
+    let deps: Vec<str> = []
+
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if !trimmed.starts_with("##") { continue }
+        let rest = trimmed[2..trimmed.len()]
+        let colon = rest.find(":") catch { NotFound { .. } => continue }
+        let key = to_ascii_lower(rest[0..colon].trim())
+        let val = rest[colon + 1..rest.len()].trim()
+        if val.is_empty() { continue }
+
+        if key == "title" {
+            title = strip_wow_escapes(val)
+        } else if key == "version" {
+            version = val
+        } else if key == "author" {
+            author = strip_wow_escapes(val)
+        } else if key == "notes" {
+            notes = strip_wow_escapes(val)
+        } else if key == "x-curse-project-id" {
+            let parsed = std.num.parse_u64(val) catch {
+                std.Malformed { .. } => 0u64
+                std.Overflow { .. } => 0u64
+            }
+            if parsed > 0 { curse_id = .Some(parsed) }
+        } else if key == "dependencies" || key == "requireddeps" || key == "dep" {
+            for dep in val.split(",") {
+                let d = dep.trim()
+                if !d.is_empty() { deps.push(d) }
+            }
+        }
+    }
+
+    if title.is_empty() { title = folder_name.clone() }
+    .Some(TocMeta {
+        folder_name: folder_name.clone(),
+        title,
+        version,
+        author,
+        notes,
+        curse_project_id: curse_id,
+        dependencies: move deps,
+        fingerprint: .None,
+    })
+}
+
+priv fn find_primary_toc(addon_dir: str, folder_name: str) -> Option<str> needs { std.sys.Fs } {
+    let exact = std.path.join(addon_dir, "$folder_name.toc")
+    let has_exact = std.sys.Fs.exists(exact) catch { std.sys.IoError { .. } => false }
+    if has_exact { return .Some(exact) }
+
+    let entries = std.sys.Fs.list(addon_dir) catch { std.sys.IoError { .. } => return .None }
+    for entry in entries {
+        if (entry.kind is .File) && to_ascii_lower(entry.name).ends_with(".toc") {
+            return .Some(std.path.join(addon_dir, entry.name))
+        }
+    }
+    .None
+}
+
+priv fn strip_suffix_if(s: str, suffix: str) -> Option<str> {
+    if s.len() > suffix.len() && s.ends_with(suffix) {
+        .Some(s[0..s.len() - suffix.len()].clone())
+    } else {
+        .None
+    }
+}
+
+/// Scans `addons_dir` for WoW addons, merges manifest records and groups sub-modules.
+pub fn scan_installed_addons(addons_dir: str) -> Vec<InstalledAddon> needs { std.sys.Fs } {
+    let exists = std.sys.Fs.exists(addons_dir) catch { std.sys.IoError { .. } => false }
+    if !exists { return [] }
+
+    let manifest = load_manifest(addons_dir)
+    let raw_tocs: Vec<TocMeta> = []
+    let all_folders: Set<str> = Set.new<str>()
+
+    let entries = std.sys.Fs.list(addons_dir) catch { std.sys.IoError { .. } => return [] }
+    for entry in entries {
+        if !(entry.kind is .Dir) { continue }
+        let fname = entry.name
+        if fname.starts_with(".") || fname.starts_with("Blizzard_") { continue }
+        let dir_path = std.path.join(addons_dir, fname)
+        if find_primary_toc(dir_path, fname) is .Some(toc_path) {
+            if parse_toc(fname, toc_path) is .Some(meta) {
+                meta.fingerprint = addon_folder_fingerprint(dir_path)
+                let _ = all_folders.insert(to_ascii_lower(fname))
+                raw_tocs.push(move meta)
+            }
+        }
+    }
+
+    let grouped: Vec<InstalledAddon> = []
+    let consumed: Set<str> = Set.new<str>()
+
+    // 1) Manifest-tracked addons first
+    for m in manifest.addons {
+        let present: Vec<str> = []
+        for f in m.folders {
+            if all_folders.contains(to_ascii_lower(f)) {
+                present.push(f.clone())
+                let _ = consumed.insert(to_ascii_lower(f))
+            }
+        }
+        if present.is_empty() { continue }
+        let primary = present[0].clone()
+        let toc_ver = ""
+        let toc_author = ""
+        let toc_notes = ""
+        let toc_fp: Option<u32> = .None
+        for t in raw_tocs {
+            if to_ascii_lower(t.folder_name) == to_ascii_lower(primary) {
+                toc_ver = t.version.clone()
+                toc_author = t.author.clone()
+                toc_notes = t.notes.clone()
+                toc_fp = t.fingerprint
+                break
+            }
+        }
+        grouped.push(InstalledAddon {
+            id: "cf-${m.mod_id}",
+            name: m.name.clone(),
+            primary_folder: primary,
+            folders: move present,
+            installed_version: if !m.display_version.is_empty() { m.display_version.clone() } else { toc_ver },
+            latest_version: .None,
+            installed_file_id: .Some(m.file_id),
+            latest_file_id: .None,
+            latest_download_url: .None,
+            latest_file_name: .None,
+            author: if !m.author.is_empty() { m.author.clone() } else { toc_author },
+            notes: toc_notes,
+            curse_mod_id: .Some(m.mod_id),
+            website_url: if m.website_url.is_empty() { .None } else { .Some(m.website_url.clone()) },
+            logo_url: if m.logo_url.is_empty() { .None } else { .Some(m.logo_url.clone()) },
+            fingerprint: toc_fp,
+            status: .UpToDate,
+        })
+    }
+
+    // 2) Group remaining local folders by RequiredDeps, `Prefix_Sub`, or common suffixes
+    let rem_names: Set<str> = Set.new<str>()
+    for t in raw_tocs {
+        let low = to_ascii_lower(t.folder_name)
+        if !consumed.contains(low) {
+            let _ = rem_names.insert(move low)
+        }
+    }
+
+    let parent_of: Map<str, str> = Map.new<str, str>()
+    for t in raw_tocs {
+        let low = to_ascii_lower(t.folder_name)
+        if consumed.contains(low) { continue }
+        let found_parent: Option<str> = .None
+
+        for dep in t.dependencies {
+            let dlow = to_ascii_lower(dep)
+            if dlow != low && rem_names.contains(dlow) {
+                found_parent = .Some(dlow)
+                break
+            }
+        }
+
+        if found_parent.is_none() {
+            if (t.folder_name.find("_") catch { NotFound { .. } => 0u64 }) > 0 {
+                let u = t.folder_name.find("_") catch { NotFound { .. } => 0u64 }
+                let plow = to_ascii_lower(t.folder_name[0..u].clone())
+                if plow != low && rem_names.contains(plow) {
+                    found_parent = .Some(plow)
+                }
+            }
+        }
+
+        if found_parent.is_none() {
+            let suffixes: [str; 6] = ["Options", "Config", "Templates", "Archive", "ModelPaths", "Data"]
+            for sfx in suffixes {
+                if strip_suffix_if(t.folder_name, sfx) is .Some(base) {
+                    let blow = to_ascii_lower(base)
+                    if !blow.is_empty() && rem_names.contains(blow) {
+                        found_parent = .Some(blow)
+                        break
+                    }
+                }
+            }
+        }
+
+        if found_parent is .Some(p) {
+            parent_of.insert(low, p)
+        }
+    }
+
+    for root in raw_tocs {
+        let low = to_ascii_lower(root.folder_name)
+        if consumed.contains(low) || parent_of.contains(low) { continue }
+        let folders: Vec<str> = [root.folder_name.clone()]
+        let cid = root.curse_project_id
+        for child in raw_tocs {
+            let clow = to_ascii_lower(child.folder_name)
+            if parent_of.lookup(clow) is .Some(p) {
+                if p == low {
+                    folders.push(child.folder_name.clone())
+                    if cid.is_none() && child.curse_project_id.is_some() {
+                        cid = child.curse_project_id
+                    }
+                }
+            }
+        }
+        grouped.push(InstalledAddon {
+            id: "local-$low",
+            name: root.title.clone(),
+            primary_folder: root.folder_name.clone(),
+            folders: move folders,
+            installed_version: if root.version.is_empty() { "Unknown" } else { root.version.clone() },
+            latest_version: .None,
+            installed_file_id: .None,
+            latest_file_id: .None,
+            latest_download_url: .None,
+            latest_file_name: .None,
+            author: if root.author.is_empty() { "Unknown" } else { root.author.clone() },
+            notes: root.notes.clone(),
+            curse_mod_id: cid,
+            website_url: .None,
+            logo_url: .None,
+            fingerprint: root.fingerprint,
+            status: .LocalOnly,
+        })
+    }
+
+    grouped
+}
+
+@derive(std.Json)
+pub struct FlavorCacheEntry {
+    pub flavor_key: str
+    pub addons: Vec<InstalledAddon>
+}
+
+@derive(std.Json)
+pub struct DiskAddonCache {
+    pub entries: Vec<FlavorCacheEntry> = []
+}
+
+pub fn addon_cache_path() -> str needs { std.sys.Env } {
+    std.path.join(appdata_dir(), "addon-cache-blood.json")
+}
+
+pub fn load_disk_addon_cache() -> Map<str, Vec<InstalledAddon>> needs { std.sys.Env, std.sys.Fs } {
+    let out: Map<str, Vec<InstalledAddon>> = Map.new<str, Vec<InstalledAddon>>()
+    let raw = std.sys.Fs.read_text(addon_cache_path()) catch {
+        std.sys.IoError { .. } => return out
+        std.Malformed { .. } => return out
+    }
+    let decoded = std.json.decode<DiskAddonCache>(raw) catch {
+        std.json.Bad { .. } => return out
+    }
+    for entry in decoded.entries {
+        let cleaned: Vec<InstalledAddon> = []
+        for a in entry.addons {
+            let item = a.clone()
+            if item.status is .Updating { item.status = .UpToDate }
+            cleaned.push(move item)
+        }
+        out.insert(entry.flavor_key.clone(), move cleaned)
+    }
+    out
+}
+
+pub fn save_disk_addon_cache(cache: Map<str, Vec<InstalledAddon>>) needs { std.sys.Env, std.sys.Fs } {
+    let entries: Vec<FlavorCacheEntry> = []
+    for k in cache.keys_view() {
+        if cache.lookup(k) is .Some(addons) {
+            entries.push(FlavorCacheEntry { flavor_key: k.clone(), addons: move addons })
+        }
+    }
+    let dir = appdata_dir()
+    let _ = std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => () }
+    let raw = std.json.encode<DiskAddonCache>(DiskAddonCache { entries: move entries })
+    let _ = std.sys.write_text(addon_cache_path(), raw) catch { std.sys.IoError { .. } => () }
+}
+
+test "strip wow color codes" {
+    assert strip_wow_escapes("|cFF00FF00Details!|r |cFFFFAA00Damage Meter|r") == "Details! Damage Meter"
+}
+
+test "scan addons in memory fs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/wow/_forever_/Interface/AddOns/Auctionator")?
+        std.sys.write_text(
+            "/wow/_forever_/Interface/AddOns/Auctionator/Auctionator.toc",
+            "## Title: |cFF00FF00Auctionator|r\n## Version: 361\n## Author: plusmouse\n## X-Curse-Project-ID: 6124\n",
+        )?
+        let found = scan_installed_addons("/wow/_forever_/Interface/AddOns")
+        assert found.len() == 1
+        assert found[0].name == "Auctionator"
+        assert found[0].curse_mod_id == .Some(6124u64)
+    }
+}

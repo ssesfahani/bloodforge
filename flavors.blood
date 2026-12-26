@@ -1,0 +1,97 @@
+namespace wowforge
+
+pub struct WowFlavor {
+    pub key: str
+    pub name: str
+    pub short_name: str
+    pub folder_name: str
+    pub cf_version_type_id: u64
+    pub addons_dir: str
+    pub installed: bool
+    pub badge_rgb: u32
+    pub icon_url: str
+}
+
+priv struct FlavorSpec {
+    folder: str
+    name: str
+    short_name: str
+    cf_version_type_id: u64
+    badge_rgb: u32
+    icon_url: str
+    always_list: bool
+}
+
+const KNOWN_FLAVORS: [FlavorSpec; 14] = [
+    FlavorSpec { folder: "_retail_", name: "WoW Retail", short_name: "Retail", cf_version_type_id: 517, badge_rgb: 0x3b82f6u32, icon_url: "local:retail.png", always_list: true },
+    FlavorSpec { folder: "_forever_", name: "WoW Forever", short_name: "Forever", cf_version_type_id: 88568, badge_rgb: 0xf16436u32, icon_url: "local:forever.png", always_list: true },
+    FlavorSpec { folder: "_classic_era_", name: "WoW Classic Era", short_name: "Classic Era", cf_version_type_id: 67408, badge_rgb: 0xeab308u32, icon_url: "local:classic_era.png", always_list: true },
+    FlavorSpec { folder: "_classic_", name: "WoW MoP Classic", short_name: "MoP Classic", cf_version_type_id: 79434, badge_rgb: 0x22c55eu32, icon_url: "local:mop.png", always_list: true },
+    FlavorSpec { folder: "_anniversary_", name: "WoW TBC Anniversary", short_name: "TBC Classic", cf_version_type_id: 73246, badge_rgb: 0x10b981u32, icon_url: "local:tbc.png", always_list: true },
+    FlavorSpec { folder: "_titan_", name: "WoW Wrath Titan Reforged", short_name: "Titan Reforged", cf_version_type_id: 81212, badge_rgb: 0x38bdf8u32, icon_url: "local:titan.png", always_list: true },
+    FlavorSpec { folder: "_classic_cata_", name: "WoW Cataclysm Classic", short_name: "Cataclysm", cf_version_type_id: 77522, badge_rgb: 0xf97316u32, icon_url: "local:cata.png", always_list: false },
+    FlavorSpec { folder: "_classic_wrath_", name: "WoW Wrath Classic", short_name: "Wrath", cf_version_type_id: 73713, badge_rgb: 0x60a5fau32, icon_url: "local:wrath.png", always_list: false },
+    FlavorSpec { folder: "_ptr_", name: "WoW Retail PTR", short_name: "PTR", cf_version_type_id: 517, badge_rgb: 0xa855f7u32, icon_url: "local:ptr.png", always_list: false },
+    FlavorSpec { folder: "_xptr_", name: "WoW Retail XPTR", short_name: "XPTR", cf_version_type_id: 517, badge_rgb: 0xc084fcu32, icon_url: "local:ptr.png", always_list: false },
+    FlavorSpec { folder: "_beta_", name: "WoW Retail Beta", short_name: "Beta", cf_version_type_id: 517, badge_rgb: 0xec4899u32, icon_url: "local:ptr.png", always_list: false },
+    FlavorSpec { folder: "_classic_ptr_", name: "WoW Classic PTR", short_name: "Classic PTR", cf_version_type_id: 79434, badge_rgb: 0x14b8a6u32, icon_url: "local:ptr.png", always_list: false },
+    FlavorSpec { folder: "_classic_era_ptr_", name: "WoW Classic Era PTR", short_name: "Era PTR", cf_version_type_id: 67408, badge_rgb: 0x84cc16u32, icon_url: "local:ptr.png", always_list: false },
+    FlavorSpec { folder: "_classic_beta_", name: "WoW Classic Beta", short_name: "Classic Beta", cf_version_type_id: 79434, badge_rgb: 0x06b6d4u32, icon_url: "local:ptr.png", always_list: false },
+]
+
+pub fn detect_flavors(wow_root: str) -> Vec<WowFlavor> needs { std.sys.Fs } {
+    let installed: Vec<WowFlavor> = []
+    let others: Vec<WowFlavor> = []
+
+    for spec in KNOWN_FLAVORS {
+        let flavor_dir = std.path.join(wow_root, spec.folder)
+        let is_dir = std.sys.Fs.exists(flavor_dir) catch { std.sys.IoError { .. } => false }
+        if !is_dir && !spec.always_list { continue }
+
+        let addons_dir = std.path.join(std.path.join(flavor_dir, "Interface"), "AddOns")
+        let f = WowFlavor {
+            key: spec.folder.clone(),
+            name: spec.name.clone(),
+            short_name: spec.short_name.clone(),
+            folder_name: spec.folder.clone(),
+            cf_version_type_id: spec.cf_version_type_id,
+            addons_dir,
+            installed: is_dir,
+            badge_rgb: spec.badge_rgb,
+            icon_url: spec.icon_url.clone(),
+        }
+        if is_dir { installed.push(move f) } else { others.push(move f) }
+    }
+
+    // Also auto-detect any unrecognized `_..._` flavor folder in wow_root.
+    let entries = std.sys.Fs.list(wow_root) catch { std.sys.IoError { .. } => [] }
+    for entry in entries {
+        if !(entry.kind is .Dir) { continue }
+        let name = entry.name.clone()
+        if name.len() >= 3 && name.starts_with("_") && name.ends_with("_") {
+            let known = false
+            for f in installed {
+                if f.folder_name == name { known = true }
+            }
+            if !known {
+                let flavor_dir = std.path.join(wow_root, name)
+                let addons_dir = std.path.join(std.path.join(flavor_dir, "Interface"), "AddOns")
+                let clean = name.replace("_", " ").trim()
+                installed.push(WowFlavor {
+                    key: name.clone(),
+                    name: "WoW $clean",
+                    short_name: clean,
+                    folder_name: name,
+                    cf_version_type_id: 517,
+                    addons_dir,
+                    installed: true,
+                    badge_rgb: 0x38bdf8u32,
+                    icon_url: "local:retail.png",
+                })
+            }
+        }
+    }
+
+    for f in others { installed.push(f.clone()) }
+    installed
+}

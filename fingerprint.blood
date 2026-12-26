@@ -1,0 +1,172 @@
+namespace wowforge
+
+const MURMUR_SEED: u32 = 1u32
+const MURMUR_M: u32 = 0x5bd1e995u32
+
+@overflow(wrap)
+pub fn murmur2_raw(data: [u8], seed: u32) -> u32 {
+    let len = data.len().to_u32()
+    let h: u32 = seed ^ len
+    let i: u64 = 0
+    while i + 4 <= data.len() {
+        let b0 = data[i].to_u32()
+        let b1 = data[i + 1].to_u32()
+        let b2 = data[i + 2].to_u32()
+        let b3 = data[i + 3].to_u32()
+        let k: u32 = b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+        k = k * MURMUR_M
+        k = k ^ (k >> 24u32)
+        k = k * MURMUR_M
+        h = h * MURMUR_M
+        h = h ^ k
+        i += 4
+    }
+
+    let rem = data.len() - i
+    if rem == 3 {
+        h = h ^ (data[i + 2].to_u32() << 16u32)
+        h = h ^ (data[i + 1].to_u32() << 8u32)
+        h = h ^ data[i].to_u32()
+        h = h * MURMUR_M
+    } else if rem == 2 {
+        h = h ^ (data[i + 1].to_u32() << 8u32)
+        h = h ^ data[i].to_u32()
+        h = h * MURMUR_M
+    } else if rem == 1 {
+        h = h ^ data[i].to_u32()
+        h = h * MURMUR_M
+    }
+
+    h = h ^ (h >> 13u32)
+    h = h * MURMUR_M
+    h = h ^ (h >> 15u32)
+    h
+}
+
+pub fn murmur2_normalized(data: [u8]) -> u32 {
+    let buf: Vec<u8> = Vec.with_capacity<u8>(data.len())
+    for i in 0..data.len() {
+        let b = data[i]
+        if b != 9u8 && b != 10u8 && b != 13u8 && b != 32u8 {
+            buf.push(b)
+        }
+    }
+    murmur2_raw(buf.view_of(), MURMUR_SEED)
+}
+
+priv fn ends_with_ci(s: str, suffix: str) -> bool {
+    if s.len() < suffix.len() { return false }
+    let start = s.len() - suffix.len()
+    for i in 0..suffix.len() {
+        let a = ascii_lower_byte(s.byte(start + i))
+        let b = ascii_lower_byte(suffix.byte(i))
+        if a != b { return false }
+    }
+    true
+}
+
+pub fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+pub fn to_ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        out.push_byte(ascii_lower_byte(s.byte(i)))
+    }
+    out.to_str() catch { std.Malformed { .. } => s }
+}
+
+priv fn extract_xml_file_refs(xml: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lower = to_ascii_lower(xml)
+    let pos: u64 = 0
+    while pos < lower.len() {
+        let found = lower.find_from("file=", pos) catch { NotFound { .. } => break }
+        let qpos = found + 5
+        if qpos >= xml.len() { break }
+        let q = xml.byte(qpos)
+        if q == 34u8 || q == 39u8 {
+            let sep = if q == 34u8 { "\"" } else { "'" }
+            let end_pos = xml.find_from(sep, qpos + 1) catch { NotFound { .. } => break }
+            let val = xml[qpos + 1..end_pos].trim()
+            if !val.is_empty() {
+                out.push(val)
+            }
+            pos = end_pos + 1
+        } else {
+            pos = qpos
+        }
+    }
+    out
+}
+
+/// CurseForge WoW addon directory fingerprint: traverses `.toc` and referenced `.xml` files,
+/// hashes each normalized file with MurmurHash2 (seed = 1), sorts hashes ascending, concatenates
+/// as decimal ASCII, and hashes the result with MurmurHash2 (seed = 1).
+pub fn addon_folder_fingerprint(addon_dir: str) -> Option<u32> needs { std.sys.Fs } {
+    let queue: Vec<str> = []
+    let visited: Set<str> = Set.new<str>()
+    let hashes: Vec<u32> = []
+
+    let entries = std.sys.Fs.list(addon_dir) catch { std.sys.IoError { .. } => return .None }
+    for entry in entries {
+        if (entry.kind is .File) && ends_with_ci(entry.name, ".toc") {
+            queue.push(std.path.join(addon_dir, entry.name))
+        }
+    }
+
+    let qi: u64 = 0
+    while qi < queue.len() {
+        let path = queue[qi].clone()
+        qi += 1
+        let norm = to_ascii_lower(std.path.normalize(path))
+        if visited.contains(norm) { continue }
+        let _ = visited.insert(move norm)
+
+        let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => continue }
+        hashes.push(murmur2_normalized(bytes.view_of()))
+
+        let parent = std.path.parent(path) catch { NotFound { .. } => addon_dir }
+        if ends_with_ci(path, ".toc") {
+            let txt = std.text.from_utf8_slice(bytes.view_of()) catch { std.Malformed { .. } => "" }
+            for line in txt.lines() {
+                let t = line.trim()
+                if t.is_empty() || t.starts_with("#") { continue }
+                let rel = t.replace("\\", "/")
+                let next = std.path.join(parent, rel)
+                let ok = std.sys.Fs.exists(next) catch { std.sys.IoError { .. } => false }
+                if ok { queue.push(move next) }
+            }
+        } else if ends_with_ci(path, ".xml") {
+            let txt = std.text.from_utf8_slice(bytes.view_of()) catch { std.Malformed { .. } => "" }
+            let refs = extract_xml_file_refs(txt)
+            for r in refs {
+                let next = std.path.join(parent, r.replace("\\", "/"))
+                let ok = std.sys.Fs.exists(next) catch { std.sys.IoError { .. } => false }
+                if ok { queue.push(move next) }
+            }
+        }
+    }
+
+    if hashes.is_empty() { return .None }
+    hashes.sort()
+    let concat = std.bytes.Bytes.with_capacity(hashes.len() * 10)
+    for h in hashes {
+        concat.push_u64(h.to_u64())
+    }
+    .Some(murmur2_raw(concat.view_of(), MURMUR_SEED))
+}
+
+test "murmur2 strips whitespace" {
+    let a = std.bytes.of_str("hello world\r\n\t")
+    let b = std.bytes.of_str("helloworld")
+    assert murmur2_normalized(a.view_of()) == murmur2_normalized(b.view_of())
+}
+
+test "murmur2 is deterministic" {
+    let a = std.bytes.of_str("Auctionator")
+    let h1 = murmur2_raw(a.view_of(), MURMUR_SEED)
+    let h2 = murmur2_raw(a.view_of(), MURMUR_SEED)
+    assert h1 != 0u32 && h1 == h2
+}

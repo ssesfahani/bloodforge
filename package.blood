@@ -1,0 +1,23 @@
+Package {
+    name: "wowforge"
+    version: "0.1.0"
+    entry: "wowforge.main"
+    windows: Windows {
+        icon: "assets/wowforge.ico"
+        product: "WoWForge"
+        description: "World of Warcraft Addon Manager (Blood)"
+        company: "WoWForge"
+        copyright: "2026"
+    }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "zip", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
