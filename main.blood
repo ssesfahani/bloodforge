@@ -871,7 +871,31 @@ priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
             v.field("f_key", "CurseForge API Key", s.settings_api_key, ui.FieldSpec { style: field_st }) { move next => .SetSettingsApiKey(move next) }
             v.row("save_row", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 cf_cta_button(mut v, "btn_save", "Save & Re-scan WoW", false, .SaveSettings)
-                ui.kit.button(mut v, "btn_cf_console", "Get API Key (CurseForge Console)", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .OpenApiKeyConsole)
+                let ext_st = v.style(ui.Style {
+                    bg: .Some(c_bg_alt())
+                    hover_bg: .Some(c_border())
+                    border_w: 1.0
+                    border: .Some(c_border())
+                    radius: 6.0
+                    pad: ui.Insets.xy(11.0, 6.0)
+                })
+                v.row("btn_cf_console", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center, style: ext_st }) { mut v =>
+                    v.on_click(.OpenApiKeyConsole)
+                    v.text("lbl", "Get API Key", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
+                    v.canvas("ext_ico", ui.Size { w: 13.0, h: 13.0 }) { mut c, _ =>
+                        let ink = c_muted()
+                        let st = ui.canvas.StrokeStyle { width: 1.4, ink, caps: ui.CAP_ROUND }
+                        // Open box (left, bottom, partial top & right)
+                        c.line(ui.canvas.Pt.new(5.5, 2.5), ui.canvas.Pt.new(2.0, 2.5), st)
+                        c.line(ui.canvas.Pt.new(2.0, 2.5), ui.canvas.Pt.new(2.0, 11.0), st)
+                        c.line(ui.canvas.Pt.new(2.0, 11.0), ui.canvas.Pt.new(10.5, 11.0), st)
+                        c.line(ui.canvas.Pt.new(10.5, 11.0), ui.canvas.Pt.new(10.5, 7.5), st)
+                        // Diagonal arrow to top-right corner
+                        c.line(ui.canvas.Pt.new(6.0, 7.0), ui.canvas.Pt.new(11.2, 1.8), st)
+                        c.line(ui.canvas.Pt.new(7.5, 1.8), ui.canvas.Pt.new(11.2, 1.8), st)
+                        c.line(ui.canvas.Pt.new(11.2, 1.8), ui.canvas.Pt.new(11.2, 5.5), st)
+                    }
+                }
             }
         }
 
