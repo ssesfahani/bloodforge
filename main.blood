@@ -219,10 +219,13 @@ pub struct AppState {
 
     pub browse_scroll_y: f32
     pub browse_view_h: f32
+    pub browse_content_h: f32
     pub my_scroll_y: f32
     pub my_view_h: f32
+    pub my_content_h: f32
     pub settings_scroll_y: f32
     pub settings_view_h: f32
+    pub settings_content_h: f32
 }
 
 pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
@@ -291,10 +294,13 @@ pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
         pending_auto_app_update: auto_app,
         browse_scroll_y: 0.0,
         browse_view_h: 520.0,
+        browse_content_h: 0.0,
         my_scroll_y: 0.0,
         my_view_h: 560.0,
+        my_content_h: 0.0,
         settings_scroll_y: 0.0,
         settings_view_h: 620.0,
+        settings_content_h: 0.0,
     }
     queue_all_visible_icons(mut state)
     state
@@ -750,7 +756,7 @@ priv fn draw_my_addons(mut v: ui.View<Msg>, s: AppState) {
             }
             visible_count += 1
         }
-        let my_content_h = visible_count.to_f32() * 64.0
+        let my_content_h = if s.my_content_h > 0.0 { s.my_content_h } else { visible_count.to_f32() * 68.0 }
 
         v.row("my_scroll_wrap", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
             v.scroll("my_list", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
@@ -888,7 +894,7 @@ priv fn draw_browse(mut v: ui.View<Msg>, s: AppState) {
             }
         }
 
-        let browse_content_h = s.browse_results.len().to_f32() * 90.0
+        let browse_content_h = if s.browse_content_h > 0.0 { s.browse_content_h } else { s.browse_results.len().to_f32() * 96.0 }
         v.row("browse_scroll_wrap", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
             v.scroll("browse_list", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
                 if s.browse_loading && s.browse_results.is_empty() {
@@ -957,7 +963,7 @@ priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
     let lbl_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) })
     let sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_muted()) })
 
-    let settings_content_h = 840.0f32 + (s.flavors.len().to_f32() * 44.0)
+    let settings_content_h = if s.settings_content_h > 0.0 { s.settings_content_h } else { 840.0f32 + (s.flavors.len().to_f32() * 44.0) }
     v.row("settings_scroll_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 20.0, top: 16.0, right: 10.0, bottom: 16.0 }, gap: 6.0 }) { mut v =>
         v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
             v.col("card_paths", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
@@ -1934,6 +1940,14 @@ priv fn apply_bg_event(mut s: AppState, mut sh: ui.Window, move ev: BgEvent) nee
     }
 }
 
+priv fn exact_content_h<M>(w: ui.Scene<M>, id: ui.Id, fallback: f32) -> f32 {
+    if w.slab.v.decl.find(id) is .Some(ix) {
+        ui.engine.content_h_laid(w.slab.v.decl, ix.to_u64(), w.slab.laid.target)
+    } else {
+        fallback
+    }
+}
+
 pub fn main() -> u8 {
     provide { ui.WindowHost, http.Client.Host } {
         let sh = ui.Window.open(1280.0, 820.0, "BloodForge — World of Warcraft Addon Manager", .Dark, .Standard {})
@@ -1974,17 +1988,11 @@ pub fn main() -> u8 {
             }
             if !open { break }
 
-            // Handle click-and-drag on the vertical scrollbar track/thumb
+            // Handle click-and-drag on the vertical scrollbar track/thumb using exact laid-out content_h
             let sb_changed = false
             let active_list_id = if app.tab == .Browse { browse_id } else if app.tab == .MyAddons { my_id } else { settings_id }
             let active_sb_id = if app.tab == .Browse { browse_sb_id } else if app.tab == .MyAddons { my_sb_id } else { settings_sb_id }
-            let active_content_h = if app.tab == .Browse {
-                app.browse_results.len().to_f32() * 90.0
-            } else if app.tab == .MyAddons {
-                app.installed.len().to_f32() * 64.0
-            } else {
-                840.0f32 + (app.flavors.len().to_f32() * 44.0)
-            }
+            let active_content_h = exact_content_h(w, active_list_id, 0.0)
 
             if w.rect_of(active_sb_id) is .Some(sr) {
                 let max_scroll = active_content_h - sr.h
@@ -2063,29 +2071,35 @@ pub fn main() -> u8 {
             let did_work = process_effects(mut app, mut sh)
             if app.should_quit_for_update { break }
 
-            // Sync scroll offsets & viewport heights for live visual scrollbars
+            // Sync exact scroll offsets, viewport heights, and laid-out content heights for live scrollbars
             if app.tab == .Browse {
                 let sy = w.scroll_of(browse_id)
                 let vh = match w.rect_of(browse_id) { .Some(r) => r.h, .None => app.browse_view_h }
-                if (sy - app.browse_scroll_y) > 0.5 || (app.browse_scroll_y - sy) > 0.5 || (vh - app.browse_view_h) > 0.5 || (app.browse_view_h - vh) > 0.5 {
+                let ch = exact_content_h(w, browse_id, app.browse_content_h)
+                if (sy - app.browse_scroll_y) > 0.5 || (app.browse_scroll_y - sy) > 0.5 || (vh - app.browse_view_h) > 0.5 || (app.browse_view_h - vh) > 0.5 || (ch - app.browse_content_h) > 0.5 || (app.browse_content_h - ch) > 0.5 {
                     app.browse_scroll_y = sy
                     app.browse_view_h = vh
+                    app.browse_content_h = ch
                     sb_changed = true
                 }
             } else if app.tab == .MyAddons {
                 let sy = w.scroll_of(my_id)
                 let vh = match w.rect_of(my_id) { .Some(r) => r.h, .None => app.my_view_h }
-                if (sy - app.my_scroll_y) > 0.5 || (app.my_scroll_y - sy) > 0.5 || (vh - app.my_view_h) > 0.5 || (app.my_view_h - vh) > 0.5 {
+                let ch = exact_content_h(w, my_id, app.my_content_h)
+                if (sy - app.my_scroll_y) > 0.5 || (app.my_scroll_y - sy) > 0.5 || (vh - app.my_view_h) > 0.5 || (app.my_view_h - vh) > 0.5 || (ch - app.my_content_h) > 0.5 || (app.my_content_h - ch) > 0.5 {
                     app.my_scroll_y = sy
                     app.my_view_h = vh
+                    app.my_content_h = ch
                     sb_changed = true
                 }
             } else if app.tab == .Settings {
                 let sy = w.scroll_of(settings_id)
                 let vh = match w.rect_of(settings_id) { .Some(r) => r.h, .None => app.settings_view_h }
-                if (sy - app.settings_scroll_y) > 0.5 || (app.settings_scroll_y - sy) > 0.5 || (vh - app.settings_view_h) > 0.5 || (app.settings_view_h - vh) > 0.5 {
+                let ch = exact_content_h(w, settings_id, app.settings_content_h)
+                if (sy - app.settings_scroll_y) > 0.5 || (app.settings_scroll_y - sy) > 0.5 || (vh - app.settings_view_h) > 0.5 || (app.settings_view_h - vh) > 0.5 || (ch - app.settings_content_h) > 0.5 || (app.settings_content_h - ch) > 0.5 {
                     app.settings_scroll_y = sy
                     app.settings_view_h = vh
+                    app.settings_content_h = ch
                     sb_changed = true
                 }
             }
