@@ -425,6 +425,42 @@ priv fn cf_cta_button(mut v: ui.View<Msg>, key: str, label: str, disabled: bool,
     }
 }
 
+priv fn setting_switch_row(mut v: ui.View<Msg>, key: str, title: str, subtitle: str, checked: bool, msg: Msg) {
+    let row_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(c_bg_alt().with_alpha(0.55))
+        radius: 6.0
+        pad: ui.Insets.xy(0.0, 6.0)
+    })
+    let lbl_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_muted()) })
+    let track_st = v.style(ui.Style {
+        bg: .Some(if checked { c_orange() } else { c_border() })
+        corners: .Capsule
+        pad: ui.Insets.all(3.0)
+    })
+    let thumb_st = v.style(ui.Style {
+        bg: .Some(c_text())
+        corners: .Capsule
+    })
+    v.row(key, ui.Box { w: .Fill, gap: 16.0, align: .Center, style: row_st }) { mut v =>
+        v.on_click(msg.clone())
+        v.col("txt", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text("t", title, lbl_st)
+            v.text("s", subtitle, sub_st)
+        }
+        v.row("track", ui.Box {
+            w: .Fixed { pt: 40.0 }
+            h: .Fixed { pt: 22.0 }
+            align: .Center
+            justify: if checked { .End } else { .Start }
+            style: track_st
+        }) { mut v =>
+            v.rect("thumb", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: thumb_st })
+        }
+    }
+}
+
 priv fn draw_v_scrollbar(mut v: ui.View<Msg>, key: str, scroll_y: f32, view_h: f32, content_h: f32) {
     if view_h <= 20.0 || content_h <= view_h + 2.0 { return }
     let max_scroll = content_h - view_h
@@ -969,22 +1005,34 @@ priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
             }
         }
 
-        v.col("card_auto", ui.Box { w: .Fill, gap: 12.0, style: card_st }) { mut v =>
+        v.col("card_auto", ui.Box { w: .Fill, gap: 8.0, style: card_st }) { mut v =>
             v.text("ta", "Startup & Automation", lbl_st)
-            v.col("auto_start_row", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-                ui.kit.switch(mut v, "sw_autostart", "Launch BloodForge on Windows startup", s.config.auto_start, .ToggleAutoStart, .Dark)
-                v.text("as_sub", "Automatically open BloodForge when you sign in to Windows.", sub_st)
-            }
+            setting_switch_row(
+                mut v,
+                "sw_autostart",
+                "Launch BloodForge on Windows startup",
+                "Automatically open BloodForge when you sign in to Windows.",
+                s.config.auto_start,
+                .ToggleAutoStart,
+            )
             ui.kit.divider_h(mut v, "auto_div", .Dark)
-            v.col("auto_upd_row", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-                ui.kit.switch(mut v, "sw_autoupd", "Auto-update all addons on launch", s.config.auto_update_all, .ToggleAutoUpdateAll, .Dark)
-                v.text("au_sub", "Check CurseForge and automatically update all outdated addons when BloodForge opens.", sub_st)
-            }
+            setting_switch_row(
+                mut v,
+                "sw_autoupd",
+                "Auto-update all addons on launch",
+                "Check CurseForge and automatically update all outdated addons when BloodForge opens.",
+                s.config.auto_update_all,
+                .ToggleAutoUpdateAll,
+            )
             ui.kit.divider_h(mut v, "auto_div2", .Dark)
-            v.col("auto_app_row", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-                ui.kit.switch(mut v, "sw_autoapp", "Auto-update BloodForge on launch", s.config.auto_update_app, .ToggleAutoUpdateApp, .Dark)
-                v.text("aa_sub", "Automatically check GitHub Releases and download & relaunch when a newer BloodForge version is available.", sub_st)
-            }
+            setting_switch_row(
+                mut v,
+                "sw_autoapp",
+                "Auto-update BloodForge on launch",
+                "Automatically check GitHub Releases and download & relaunch when a newer BloodForge version is available.",
+                s.config.auto_update_app,
+                .ToggleAutoUpdateApp,
+            )
         }
 
         v.col("card_app_upd", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
