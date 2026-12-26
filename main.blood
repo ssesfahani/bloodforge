@@ -720,7 +720,7 @@ priv fn draw_my_addons(mut v: ui.View<Msg>, s: AppState) {
             filter_chip(mut v, "f_loc", "Local", s.installed_filter == .Local, .SetInstalledFilter(.Local))
         }
 
-        v.row("tbl_hdr", ui.Box { w: .Fill, pad: ui.Insets.xy(14.0, 4.0), gap: 12.0, align: .Center }) { mut v =>
+        v.row("tbl_hdr", ui.Box { w: .Fill, pad: ui.Insets { left: 14.0, top: 4.0, right: 30.0, bottom: 4.0 }, gap: 12.0, align: .Center }) { mut v =>
             v.text("h_addon", "ADDON", col_hdr)
             v.space()
             v.col("h_auth", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => v.text("t", "AUTHOR", col_hdr) }
@@ -957,8 +957,10 @@ priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
     let lbl_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) })
     let sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_muted()) })
 
-    v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(20.0), gap: 14.0 }) { mut v =>
-        v.col("card_paths", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+    let settings_content_h = 840.0f32 + (s.flavors.len().to_f32() * 44.0)
+    v.row("settings_scroll_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 20.0, top: 16.0, right: 10.0, bottom: 16.0 }, gap: 6.0 }) { mut v =>
+        v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
+            v.col("card_paths", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
             v.text("t1", "World of Warcraft Root Directory", lbl_st)
             v.text("s1", "Folder containing _retail_, _forever_, _classic_, _classic_era_, _anniversary_, etc.", sub_st)
             v.field("f_root", "WoW Root Path", s.settings_root, ui.FieldSpec { style: field_st }) { move next => .SetSettingsRoot(move next) }
@@ -1072,6 +1074,8 @@ priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
                 }
             }
         }
+        }
+        draw_v_scrollbar(mut v, "settings_sb", s.settings_scroll_y, s.settings_view_h, settings_content_h)
     }
 }
 
@@ -1954,6 +1958,8 @@ pub fn main() -> u8 {
         let browse_sb_id = ui.key("root").child("body").child("center").child("browse").child("browse_scroll_wrap").child("browse_sb")
         let my_id = ui.key("root").child("body").child("center").child("my_addons").child("my_scroll_wrap").child("my_list")
         let my_sb_id = ui.key("root").child("body").child("center").child("my_addons").child("my_scroll_wrap").child("my_sb")
+        let settings_id = ui.key("root").child("body").child("center").child("settings_scroll_wrap").child("settings_scroll")
+        let settings_sb_id = ui.key("root").child("body").child("center").child("settings_scroll_wrap").child("settings_sb")
         let dragging_sb = false
         let sb_hover = false
         let drag_grab_off: f32 = 0.0
@@ -1970,17 +1976,17 @@ pub fn main() -> u8 {
 
             // Handle click-and-drag on the vertical scrollbar track/thumb
             let sb_changed = false
-            let active_list_id = if app.tab == .Browse { browse_id } else { my_id }
-            let active_sb_id = if app.tab == .Browse { browse_sb_id } else { my_sb_id }
+            let active_list_id = if app.tab == .Browse { browse_id } else if app.tab == .MyAddons { my_id } else { settings_id }
+            let active_sb_id = if app.tab == .Browse { browse_sb_id } else if app.tab == .MyAddons { my_sb_id } else { settings_sb_id }
             let active_content_h = if app.tab == .Browse {
                 app.browse_results.len().to_f32() * 90.0
             } else if app.tab == .MyAddons {
                 app.installed.len().to_f32() * 64.0
             } else {
-                0.0f32
+                840.0f32 + (app.flavors.len().to_f32() * 44.0)
             }
 
-            if (app.tab == .Browse || app.tab == .MyAddons) && w.rect_of(active_sb_id) is .Some(sr) {
+            if w.rect_of(active_sb_id) is .Some(sr) {
                 let max_scroll = active_content_h - sr.h
                 if max_scroll > 1.0 && sr.h > 20.0 {
                     let raw_thumb = sr.h * (sr.h / active_content_h)
@@ -2072,6 +2078,14 @@ pub fn main() -> u8 {
                 if (sy - app.my_scroll_y) > 0.5 || (app.my_scroll_y - sy) > 0.5 || (vh - app.my_view_h) > 0.5 || (app.my_view_h - vh) > 0.5 {
                     app.my_scroll_y = sy
                     app.my_view_h = vh
+                    sb_changed = true
+                }
+            } else if app.tab == .Settings {
+                let sy = w.scroll_of(settings_id)
+                let vh = match w.rect_of(settings_id) { .Some(r) => r.h, .None => app.settings_view_h }
+                if (sy - app.settings_scroll_y) > 0.5 || (app.settings_scroll_y - sy) > 0.5 || (vh - app.settings_view_h) > 0.5 || (app.settings_view_h - vh) > 0.5 {
+                    app.settings_scroll_y = sy
+                    app.settings_view_h = vh
                     sb_changed = true
                 }
             }
