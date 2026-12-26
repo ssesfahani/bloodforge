@@ -37,6 +37,7 @@ pub struct ConfigFile {
     pub selected_flavor_key: Option<str> = .None
     pub auto_start: bool = false
     pub auto_update_all: bool = false
+    pub auto_update_app: bool = false
 }
 
 pub struct AppConfig {
@@ -46,6 +47,7 @@ pub struct AppConfig {
     pub selected_flavor_key: Option<str>
     pub auto_start: bool
     pub auto_update_all: bool
+    pub auto_update_app: bool
 }
 
 pub fn appdata_dir() -> str needs { std.sys.Env } {
@@ -106,6 +108,7 @@ pub fn load_config() -> AppConfig needs { std.sys.Env, std.sys.Fs } {
         selected_flavor_key: parsed.selected_flavor_key,
         auto_start: parsed.auto_start,
         auto_update_all: parsed.auto_update_all,
+        auto_update_app: parsed.auto_update_app,
     }
 }
 
@@ -126,6 +129,7 @@ pub fn save_config(cfg: AppConfig) -> Option<str> needs { std.sys.Env, std.sys.F
         selected_flavor_key: cfg.selected_flavor_key.clone(),
         auto_start: cfg.auto_start,
         auto_update_all: cfg.auto_update_all,
+        auto_update_app: cfg.auto_update_app,
     }
     let raw = std.json.encode<ConfigFile>(file)
     let pretty = std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw }

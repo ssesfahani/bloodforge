@@ -163,6 +163,7 @@ pub enum Msg {
     SetChannel(ReleaseChannel),
     ToggleAutoStart,
     ToggleAutoUpdateAll,
+    ToggleAutoUpdateApp,
     CheckAppUpdate,
     DownloadAndRelaunchApp,
     DismissStatus,
@@ -213,6 +214,7 @@ pub struct AppState {
     pub app_update_downloading: bool
     pub app_update_note: str
     pub should_quit_for_update: bool
+    pub pending_auto_app_update: bool
 }
 
 pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
@@ -237,6 +239,7 @@ pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
         []
     }
     let auto_upd = cfg.auto_update_all && active_idx < flavors.len() && flavors[active_idx].installed
+    let auto_app = cfg.auto_update_app
     // Only auto-scan on startup when there is no cached addon list yet OR auto-update is enabled.
     let should_check = auto_upd || (active_idx < flavors.len() && flavors[active_idx].installed && initial_installed.is_empty())
 
@@ -277,6 +280,7 @@ pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
         app_update_downloading: false,
         app_update_note: "Current version: v$APP_VERSION",
         should_quit_for_update: false,
+        pending_auto_app_update: auto_app,
     }
     queue_all_visible_icons(mut state)
     state
@@ -886,6 +890,11 @@ priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
                 ui.kit.switch(mut v, "sw_autoupd", "Auto-update all addons on launch", s.config.auto_update_all, .ToggleAutoUpdateAll, .Dark)
                 v.text("au_sub", "Check CurseForge and automatically update all outdated addons when BloodForge opens.", sub_st)
             }
+            ui.kit.divider_h(mut v, "auto_div2", .Dark)
+            v.col("auto_app_row", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                ui.kit.switch(mut v, "sw_autoapp", "Auto-update BloodForge on launch", s.config.auto_update_app, .ToggleAutoUpdateApp, .Dark)
+                v.text("aa_sub", "Automatically check GitHub Releases and download & relaunch when a newer BloodForge version is available.", sub_st)
+            }
         }
 
         v.col("card_app_upd", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
@@ -1215,6 +1224,12 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.config.auto_update_all = !s.config.auto_update_all
             s.pending_config_save = true
             s.status_msg = if s.config.auto_update_all { "Enabled auto-update all addons on launch" } else { "Disabled auto-update all addons on launch" }
+            s.status_is_err = false
+        }
+        .ToggleAutoUpdateApp => {
+            s.config.auto_update_app = !s.config.auto_update_app
+            s.pending_config_save = true
+            s.status_msg = if s.config.auto_update_app { "Enabled auto-update BloodForge on launch" } else { "Disabled auto-update BloodForge on launch" }
             s.status_is_err = false
         }
         .CheckAppUpdate => {
@@ -1582,6 +1597,36 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
         }
     }
 
+    if s.pending_auto_app_update && (s.pending is .None) {
+        s.pending_auto_app_update = false
+        match check_github_release() {
+            .Ok(.Some(rel)) => {
+                let tag = rel.tag.clone()
+                s.app_update = .Some(rel.clone())
+                s.app_update_note = "Auto-updating to $tag..."
+                match download_and_relaunch(rel) {
+                    .Ok(_) => {
+                        s.status_msg = "Updating BloodForge to $tag and relaunching..."
+                        s.status_is_err = false
+                        s.should_quit_for_update = true
+                    }
+                    .Err(err) => {
+                        s.app_update_note = "Update $tag available (auto-update failed: $err)"
+                        s.status_msg = err
+                        s.status_is_err = true
+                    }
+                }
+            }
+            .Ok(.None) => {
+                s.app_update_note = "BloodForge v$APP_VERSION is up to date."
+            }
+            .Err(err) => {
+                s.app_update_note = err
+            }
+        }
+        changed = true
+    }
+
     // Load up to 6 uncached icons per tick (already-cached RGBA icons were prewarmed before Frame 1!)
     let uploaded: u64 = 0
     while !s.pending_icons.is_empty() && uploaded < 6 {
@@ -1754,7 +1799,7 @@ pub fn main() -> u8 {
 
         let open = true
         while open {
-            let wait_ms: u64 = if !(app.pending is .None) || !app.pending_icons.is_empty() || app.pending_config_save || app.pending_autostart_sync.is_some() { 0u64 } else { 16u64 }
+            let wait_ms: u64 = if !(app.pending is .None) || !app.pending_icons.is_empty() || app.pending_config_save || app.pending_autostart_sync.is_some() || app.pending_auto_app_update { 0u64 } else { 16u64 }
             open = {
                 let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
                 sh.poll_inputs_with(wait_ms, mut into, mut w, mut app, text, draw, on)
