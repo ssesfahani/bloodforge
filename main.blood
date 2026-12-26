@@ -579,8 +579,6 @@ priv fn draw_flavor_row(mut v: ui.View<Msg>, s: AppState, idx: u64) {
 priv fn draw_header(mut v: ui.View<Msg>, s: AppState) {
     let hdr_st = v.style(ui.Style { bg: .Some(c_bg_header()) })
     let f_name = match active_flavor(s) { .Some(f) => f.name, .None => "World of Warcraft" }
-    let f_path = match active_flavor(s) { .Some(f) => f.addons_dir, .None => "" }
-    let f_inst = match active_flavor(s) { .Some(f) => f.installed, .None => false }
     let f_icon = match active_flavor(s) { .Some(f) => f.icon_url, .None => "" }
     let upds = updates_count(s)
 
@@ -589,14 +587,8 @@ priv fn draw_header(mut v: ui.View<Msg>, s: AppState) {
             if !f_icon.is_empty() {
                 draw_addon_icon(mut v, s, "hdr_ico", f_name, f_icon, 32.0)
             }
-            v.col("hdr_info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                v.row("hdr_title_row", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    v.text("game", "World of Warcraft", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
-                    ui.kit.badge(mut v, "fl_badge", f_name, .Accent, .Dark)
-                    ui.kit.badge(mut v, "det_badge", if f_inst { "Installed" } else { "Not Detected" }, if f_inst { .Ok } else { .Neutral }, .Dark)
-                }
-                v.text("path", f_path, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_faint()) }))
-            }
+            v.text("game", f_name, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
+            v.space()
             v.row("refresh_wrap", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 if s.checking_updates {
                     ui.kit.spinner(mut v, "hdr_spin", 14.0, c_orange())
