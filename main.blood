@@ -168,6 +168,7 @@ pub enum Msg {
     DownloadAndRelaunchApp,
     DismissStatus,
     OpenAddonsFolder,
+    OpenApiKeyConsole,
 }
 
 pub struct AppState {
@@ -866,9 +867,11 @@ priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
             v.text("s1", "Folder containing _retail_, _forever_, _classic_, _classic_era_, _anniversary_, etc.", sub_st)
             v.field("f_root", "WoW Root Path", s.settings_root, ui.FieldSpec { style: field_st }) { move next => .SetSettingsRoot(move next) }
             v.text("t2", "CurseForge Core API Key (x-api-key)", lbl_st)
+            v.text("s2", "Free personal key required for browsing & updating addons: sign in at console.curseforge.com, open API Keys, copy your key, and paste it here.", sub_st)
             v.field("f_key", "CurseForge API Key", s.settings_api_key, ui.FieldSpec { style: field_st }) { move next => .SetSettingsApiKey(move next) }
-            v.row("save_row", ui.Box { w: .Hug }) { mut v =>
+            v.row("save_row", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 cf_cta_button(mut v, "btn_save", "Save & Re-scan WoW", false, .SaveSettings)
+                ui.kit.button(mut v, "btn_cf_console", "Get API Key (CurseForge Console)", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .OpenApiKeyConsole)
             }
         }
 
@@ -1255,6 +1258,10 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.status_msg = "Opening AddOns folder..."
             s.status_is_err = false
         }
+        .OpenApiKeyConsole => {
+            s.status_msg = "Opening CurseForge Console..."
+            s.status_is_err = false
+        }
     }
     move cmds
 }
@@ -1422,6 +1429,16 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
             s.status_msg = "Opened ${fl.addons_dir}"
             changed = true
         }
+    }
+    if s.status_msg == "Opening CurseForge Console..." {
+        let cmd = std.sys.command("cmd.exe")
+        cmd.args.push("/c")
+        cmd.args.push("start")
+        cmd.args.push("")
+        cmd.args.push("https://console.curseforge.com/#/api-keys")
+        let _ = try { let _ = std.sys.Process.run(cmd)?; () } catch { _ => () }
+        s.status_msg = "Opened https://console.curseforge.com/#/api-keys"
+        changed = true
     }
 
     for i in 0..s.installed.len() {

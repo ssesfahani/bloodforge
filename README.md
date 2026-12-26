@@ -18,6 +18,15 @@
 - **Startup & Automation**: Optional Windows startup registration (`HKCU\...\Run`) and auto-update all addons on launch (both off by default).
 - **Config & Cache**: Stored in `%APPDATA%\bloodforge\config.json` (CurseForge API key, WoW root directory, release channel, and startup preferences).
 
+## CurseForge API Key Setup
+BloodForge uses the official CurseForge Core API (free for personal use). To generate your own key:
+
+1. Go to the [CurseForge Developer Console — API Keys](https://console.curseforge.com/#/api-keys) and sign in (create a free organization/account if prompted).
+2. Copy your generated API key (`$2a$10$...`).
+3. Open **BloodForge** → **Settings** (bottom-left cog), paste the key into **CurseForge Core API Key (x-api-key)**, and click **Save & Re-scan WoW**.
+
+*(You can also set `BLOODFORGE_API_KEY` or `CURSEFORGE_API_KEY` as an environment variable.)*
+
 ## Build & Run
 ```powershell
 cd C:\Users\ssesf\.gemini\antigravity\scratch\bloodforge
