@@ -1,6 +1,12 @@
-# BloodForge
+<p align="center">
+  <img src="assets/bloodforge-logo.png" alt="BloodForge Logo" width="180" />
+</p>
 
-A native GPU-rendered CurseForge clone exclusively for **World of Warcraft** (all flavors), built in [**Blood**](https://github.com/anomalyco/blood) (`v0.0.24`) using **Blood's `ui.kit`** (Win32 + Direct3D 12 + DirectWrite) and Blood's first-party `http`, `zip`, and `image` packages.
+<h1 align="center">BloodForge</h1>
+
+<p align="center">
+  A native GPU-rendered CurseForge clone exclusively for <strong>World of Warcraft</strong> (all flavors), built in <a href="https://github.com/anomalyco/blood"><strong>Blood</strong></a> (<code>v0.0.24</code>) using <strong>Blood's <code>ui.kit</code></strong> (Win32 + Direct3D 12 + DirectWrite) and Blood's first-party <code>http</code>, <code>zip</code>, and <code>image</code> packages.
+</p>
 
 ## Features
 - **All WoW Flavors**: Auto-detects `_retail_`, `_forever_`, `_classic_era_`, `_classic_` (MoP), `_anniversary_` (TBC), `_titan_` (Wrath Titan Reforged), Cataclysm, Wrath, PTR/Beta, and custom `_..._` folders with Battle.net-style flavor crests.
