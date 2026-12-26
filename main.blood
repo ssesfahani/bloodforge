@@ -874,6 +874,7 @@ priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
 
         v.col("card_chan", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
             v.text("tc", "Preferred Release Channel", lbl_st)
+            v.text("sc", "Which CurseForge addon build stability to pull when installing or checking for updates.", sub_st)
             v.row("ch_row", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
                 filter_chip(mut v, "ch_rel", "Release (Recommended)", s.config.release_channel == .Release, .SetChannel(.Release))
                 filter_chip(mut v, "ch_beta", "Beta", s.config.release_channel == .Beta, .SetChannel(.Beta))
