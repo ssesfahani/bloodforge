@@ -1,4 +1,4 @@
-namespace wowforge
+namespace bloodforge
 
 @derive(Copy, Eq, Show)
 pub enum ReleaseChannel {
@@ -50,7 +50,7 @@ pub struct AppConfig {
 
 pub fn appdata_dir() -> str needs { std.sys.Env } {
     let base = std.sys.Env.var("APPDATA") ?? "."
-    std.path.join(base, "wowforge")
+    std.path.join(base, "bloodforge")
 }
 
 pub fn config_path() -> str needs { std.sys.Env } {
@@ -90,7 +90,7 @@ pub fn load_config() -> AppConfig needs { std.sys.Env, std.sys.Fs } {
 
     let api_key = parsed.api_key.trim()
     if api_key.is_empty() {
-        let env_k = std.sys.Env.var("WOWFORGE_API_KEY") ?? (std.sys.Env.var("CURSEFORGE_API_KEY") ?? "")
+        let env_k = std.sys.Env.var("BLOODFORGE_API_KEY") ?? (std.sys.Env.var("CURSEFORGE_API_KEY") ?? "")
         api_key = env_k.trim()
     }
 
@@ -137,7 +137,7 @@ pub fn save_config(cfg: AppConfig) -> Option<str> needs { std.sys.Env, std.sys.F
     }
 }
 
-/// Registers or removes WoWForge in the current user's Windows startup Run key
+/// Registers or removes BloodForge in the current user's Windows startup Run key
 /// (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
 pub fn set_windows_autostart(enabled: bool) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
@@ -151,7 +151,7 @@ pub fn set_windows_autostart(enabled: bool) -> Option<str> needs { std.sys.Env, 
         cmd.args.push("add")
         cmd.args.push(run_key)
         cmd.args.push("/v")
-        cmd.args.push("WoWForge")
+        cmd.args.push("BloodForge")
         cmd.args.push("/t")
         cmd.args.push("REG_SZ")
         cmd.args.push("/d")
@@ -159,7 +159,7 @@ pub fn set_windows_autostart(enabled: bool) -> Option<str> needs { std.sys.Env, 
         cmd.args.push("/f")
         let res: Option<str> = try {
             let out = std.sys.Process.run(cmd)?
-            if out.status is std.sys.Exit.Code { code: 0 } { .None } else { .Some("Failed to register WoWForge on Windows startup.") }
+            if out.status is std.sys.Exit.Code { code: 0 } { .None } else { .Some("Failed to register BloodForge on Windows startup.") }
         } catch {
             _ => .Some("Failed to run reg.exe for Windows startup.")
         }
@@ -170,7 +170,7 @@ pub fn set_windows_autostart(enabled: bool) -> Option<str> needs { std.sys.Env, 
     cmd.args.push("delete")
     cmd.args.push(run_key)
     cmd.args.push("/v")
-    cmd.args.push("WoWForge")
+    cmd.args.push("BloodForge")
     cmd.args.push("/f")
     let _ = try { let _ = std.sys.Process.run(cmd)?; () } catch { _ => () }
     .None

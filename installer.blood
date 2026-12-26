@@ -1,4 +1,4 @@
-namespace wowforge
+namespace bloodforge
 
 priv fn is_safe_zip_path(p: str) -> bool {
     if p.is_empty() || p.starts_with("/") || p.starts_with("\\") { return false }
@@ -15,7 +15,7 @@ priv fn is_safe_single_folder(name: str) -> bool {
 }
 
 /// Downloads a CurseForge addon zip, validates all entries, cleans previous folders,
-/// extracts safely into `addons_dir`, and updates `.wowforge-manifest.json`.
+/// extracts safely into `addons_dir`, and updates `.bloodforge-manifest.json`.
 pub fn install_or_update_addon(
     addons_dir: str,
     cf_mod: CfMod,

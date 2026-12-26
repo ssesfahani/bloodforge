@@ -1,12 +1,12 @@
 Package {
-    name: "wowforge"
+    name: "bloodforge"
     version: "0.1.0"
-    entry: "wowforge.main"
+    entry: "bloodforge.main"
     windows: Windows {
-        icon: "assets/wowforge.ico"
-        product: "WoWForge"
-        description: "World of Warcraft Addon Manager (Blood)"
-        company: "WoWForge"
+        icon: "assets/bloodforge.ico"
+        product: "BloodForge"
+        description: "World of Warcraft Addon Manager"
+        company: "BloodForge"
         copyright: "2026"
     }
     deps: [

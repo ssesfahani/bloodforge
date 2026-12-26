@@ -1,4 +1,4 @@
-namespace wowforge
+namespace bloodforge
 
 @derive(Copy, Eq, Show)
 pub enum NavTab {
@@ -453,7 +453,7 @@ priv fn draw_sidebar(mut v: ui.View<Msg>, s: AppState) {
                 }
             }
             v.col("brand_txt", ui.Box { gap: 1.0 }) { mut v =>
-                v.text("name", "WoWForge", title_st)
+                v.text("name", "BloodForge", title_st)
                 v.text("sub", "Blood · WoW Only", sub_st)
             }
         }
@@ -859,13 +859,13 @@ priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
         v.col("card_auto", ui.Box { w: .Fill, gap: 12.0, style: card_st }) { mut v =>
             v.text("ta", "Startup & Automation", lbl_st)
             v.col("auto_start_row", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-                ui.kit.switch(mut v, "sw_autostart", "Launch WoWForge on Windows startup", s.config.auto_start, .ToggleAutoStart, .Dark)
-                v.text("as_sub", "Automatically open WoWForge when you sign in to Windows.", sub_st)
+                ui.kit.switch(mut v, "sw_autostart", "Launch BloodForge on Windows startup", s.config.auto_start, .ToggleAutoStart, .Dark)
+                v.text("as_sub", "Automatically open BloodForge when you sign in to Windows.", sub_st)
             }
             ui.kit.divider_h(mut v, "auto_div", .Dark)
             v.col("auto_upd_row", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
                 ui.kit.switch(mut v, "sw_autoupd", "Auto-update all addons on launch", s.config.auto_update_all, .ToggleAutoUpdateAll, .Dark)
-                v.text("au_sub", "Check CurseForge and automatically update all outdated addons when WoWForge opens.", sub_st)
+                v.text("au_sub", "Check CurseForge and automatically update all outdated addons when BloodForge opens.", sub_st)
             }
         }
 
@@ -1635,7 +1635,7 @@ priv fn apply_bg_event(mut s: AppState, mut sh: ui.Window, move ev: BgEvent) nee
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, http.Client.Host } {
-        let sh = ui.Window.open(1280.0, 820.0, "WoWForge (Blood) — World of Warcraft Addon Manager", .Dark, .Standard {})
+        let sh = ui.Window.open(1280.0, 820.0, "BloodForge — World of Warcraft Addon Manager", .Dark, .Standard {})
         if !sh.is_open() { return 2u8 }
 
         let app = init_state()

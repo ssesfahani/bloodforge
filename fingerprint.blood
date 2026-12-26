@@ -1,4 +1,4 @@
-namespace wowforge
+namespace bloodforge
 
 const MURMUR_SEED: u32 = 1u32
 const MURMUR_M: u32 = 0x5bd1e995u32

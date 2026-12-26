@@ -1,6 +1,6 @@
-namespace wowforge
+namespace bloodforge
 
-pub const MANIFEST_FILENAME: str = ".wowforge-manifest.json"
+pub const MANIFEST_FILENAME: str = ".bloodforge-manifest.json"
 
 @derive(std.Json)
 pub struct ManifestAddon {
@@ -372,7 +372,7 @@ pub struct DiskAddonCache {
 }
 
 pub fn addon_cache_path() -> str needs { std.sys.Env } {
-    std.path.join(appdata_dir(), "addon-cache-blood.json")
+    std.path.join(appdata_dir(), "addon-cache.json")
 }
 
 pub fn load_disk_addon_cache() -> Map<str, Vec<InstalledAddon>> needs { std.sys.Env, std.sys.Fs } {

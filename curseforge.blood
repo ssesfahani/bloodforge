@@ -1,4 +1,4 @@
-namespace wowforge
+namespace bloodforge
 
 pub const API_BASE: str = "https://api.curseforge.com/v1"
 pub const WOW_GAME_ID: u64 = 1u64
@@ -610,7 +610,7 @@ pub fn cf_check_updates(
     .Ok(move sorted)
 }
 
-/// Fetches a CurseForge addon icon (cached on disk in `%APPDATA%\wowforge\icons`),
+/// Fetches a CurseForge addon icon (cached on disk in `%APPDATA%\bloodforge\icons`),
 /// decodes PNG/JPEG/WebP, and resamples it to `64x64` RGBA for GPU upload.
 /// Fast-path: loads an already-decoded 64x64 RGBA icon from disk cache (16 KB, zero decode/resample).
 pub fn load_cached_icon_rgba(url: str) -> Option<image.Image> needs { std.sys.Env, std.sys.Fs } {
