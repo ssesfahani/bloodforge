@@ -434,13 +434,13 @@ priv fn draw_v_scrollbar(mut v: ui.View<Msg>, key: str, scroll_y: f32, view_h: f
     let travel = view_h - thumb_h
     let top_h = if travel > 0.0 { frac * travel } else { 0.0f32 }
 
-    let track_st = v.style(ui.Style { bg: .Some(c_bg_sidebar()), radius: 4.0 })
-    let thumb_st = v.style(ui.Style { bg: .Some(c_faint().with_alpha(0.65)), hover_bg: .Some(c_muted()), radius: 4.0 })
-    v.col(key, ui.Box { w: .Fixed { pt: 8.0 }, h: .Fill, style: track_st }) { mut v =>
+    let track_st = v.style(ui.Style { bg: .Some(c_bg_sidebar()), radius: 5.0 })
+    let thumb_st = v.style(ui.Style { bg: .Some(c_faint().with_alpha(0.7)), hover_bg: .Some(c_muted()), radius: 5.0 })
+    v.col(key, ui.Box { w: .Fixed { pt: 10.0 }, h: .Fill, style: track_st }) { mut v =>
         if top_h > 0.5 {
-            v.spacer("sb_top", .Fixed { pt: 8.0 }, .Fixed { pt: top_h })
+            v.spacer("sb_top", .Fixed { pt: 10.0 }, .Fixed { pt: top_h })
         }
-        v.rect("sb_thumb", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: thumb_h }, style: thumb_st })
+        v.rect("sb_thumb", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: thumb_h }, style: thumb_st })
     }
 }
 
@@ -1903,20 +1903,92 @@ pub fn main() -> u8 {
 
         let open = true
         let browse_id = ui.key("root").child("body").child("center").child("browse").child("browse_scroll_wrap").child("browse_list")
+        let browse_sb_id = ui.key("root").child("body").child("center").child("browse").child("browse_scroll_wrap").child("browse_sb")
         let my_id = ui.key("root").child("body").child("center").child("my_addons").child("my_scroll_wrap").child("my_list")
+        let my_sb_id = ui.key("root").child("body").child("center").child("my_addons").child("my_scroll_wrap").child("my_sb")
+        let dragging_sb = false
+        let sb_hover = false
+        let drag_grab_off: f32 = 0.0
         while open {
             let wait_ms: u64 = if !(app.pending is .None) || !app.pending_icons.is_empty() || app.pending_config_save || app.pending_autostart_sync.is_some() || app.pending_auto_app_update { 0u64 } else { 16u64 }
+            for zi in 0..16u64 {
+                ev[zi].kind = 0u32
+            }
             open = {
                 let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
                 sh.poll_inputs_with(wait_ms, mut into, mut w, mut app, text, draw, on)
             }
             if !open { break }
 
+            // Handle click-and-drag on the vertical scrollbar track/thumb
+            let sb_changed = false
+            let active_list_id = if app.tab == .Browse { browse_id } else { my_id }
+            let active_sb_id = if app.tab == .Browse { browse_sb_id } else { my_sb_id }
+            let active_content_h = if app.tab == .Browse {
+                app.browse_results.len().to_f32() * 90.0
+            } else if app.tab == .MyAddons {
+                app.installed.len().to_f32() * 64.0
+            } else {
+                0.0f32
+            }
+
+            if (app.tab == .Browse || app.tab == .MyAddons) && w.rect_of(active_sb_id) is .Some(sr) {
+                let max_scroll = active_content_h - sr.h
+                if max_scroll > 1.0 && sr.h > 20.0 {
+                    let raw_thumb = sr.h * (sr.h / active_content_h)
+                    let thumb_h = if raw_thumb < 32.0 { 32.0f32 } else if raw_thumb > sr.h { sr.h } else { raw_thumb }
+                    let travel = sr.h - thumb_h
+
+                    for ei in 0..16u64 {
+                        let e = ev[ei]
+                        if e.kind == 0u32 { break }
+                        let px = e.a.to_f32() / 16.0
+                        let py = e.b.to_f32() / 16.0
+                        let in_sb = px >= (sr.x - 6.0) && px <= (sr.x + sr.w + 6.0) && py >= sr.y && py <= (sr.y + sr.h)
+                        if e.kind == 3u32 {
+                            sb_hover = in_sb
+                        }
+                        if e.kind == 4u32 && in_sb {
+                            dragging_sb = true
+                            let cur_y = w.scroll_of(active_list_id)
+                            let cur_frac = if cur_y <= 0.0 { 0.0f32 } else if cur_y >= max_scroll { 1.0f32 } else { cur_y / max_scroll }
+                            let thumb_top = sr.y + (cur_frac * travel)
+                            if py >= thumb_top && py <= (thumb_top + thumb_h) {
+                                drag_grab_off = py - thumb_top
+                            } else {
+                                drag_grab_off = thumb_h * 0.5
+                                if travel > 0.5 {
+                                    let dtop = py - drag_grab_off - sr.y
+                                    let clamped = if dtop < 0.0 { 0.0f32 } else if dtop > travel { travel } else { dtop }
+                                    let target_y = (clamped / travel) * max_scroll
+                                    let _ = w.eph.scroll_by(active_list_id, target_y - cur_y, max_scroll, e.t_ns)
+                                    sb_changed = true
+                                }
+                            }
+                        } else if e.kind == 3u32 && dragging_sb && travel > 0.5 {
+                            let cur_y = w.scroll_of(active_list_id)
+                            let dtop = py - drag_grab_off - sr.y
+                            let clamped = if dtop < 0.0 { 0.0f32 } else if dtop > travel { travel } else { dtop }
+                            let target_y = (clamped / travel) * max_scroll
+                            let _ = w.eph.scroll_by(active_list_id, target_y - cur_y, max_scroll, e.t_ns)
+                            sb_changed = true
+                        } else if e.kind == 5u32 {
+                            dragging_sb = false
+                        }
+                    }
+                } else {
+                    dragging_sb = false
+                    sb_hover = false
+                }
+            } else {
+                dragging_sb = false
+                sb_hover = false
+            }
+
             let did_work = process_effects(mut app, mut sh)
             if app.should_quit_for_update { break }
 
             // Sync scroll offsets & viewport heights for live visual scrollbars
-            let sb_changed = false
             if app.tab == .Browse {
                 let sy = w.scroll_of(browse_id)
                 let vh = match w.rect_of(browse_id) { .Some(r) => r.h, .None => app.browse_view_h }
@@ -1942,12 +2014,16 @@ pub fn main() -> u8 {
             if !(kind is ui.engine.FrameKind.Idle) {
                 let _ = sh.present(mut w, kind, w.wants_frame())
             }
-            // Update OS pointer cursor based on hovered interactive control
+            // Update OS pointer cursor based on hovered interactive control or scrollbar
             let hov = w.hovered()
-            let cur = match w.control(hov) {
-                .Some(pick) if pick.target.action == 1u32 => ui.PointerCursor.Pointer
-                .Some(pick) if pick.target.action == 2u32 => ui.PointerCursor.Text
-                _ => ui.PointerCursor.Default
+            let cur = if sb_hover || dragging_sb {
+                ui.PointerCursor.Pointer
+            } else {
+                match w.control(hov) {
+                    .Some(pick) if pick.target.action == 1u32 => ui.PointerCursor.Pointer
+                    .Some(pick) if pick.target.action == 2u32 => ui.PointerCursor.Text
+                    _ => ui.PointerCursor.Default
+                }
             }
             let _ = sh.set_cursor(cur)
         }
