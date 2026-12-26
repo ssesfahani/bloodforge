@@ -119,6 +119,8 @@ pub enum PendingWork {
     UpdateInstalled { mod_id: u64 },
     UpdateAll,
     LoadDetailFiles { mod_id: u64 },
+    CheckAppUpdate,
+    DownloadAppUpdate,
 }
 
 pub struct DetailView {
@@ -161,6 +163,8 @@ pub enum Msg {
     SetChannel(ReleaseChannel),
     ToggleAutoStart,
     ToggleAutoUpdateAll,
+    CheckAppUpdate,
+    DownloadAndRelaunchApp,
     DismissStatus,
     OpenAddonsFolder,
 }
@@ -203,6 +207,12 @@ pub struct AppState {
     pub auto_update_after_check: bool
     pub pending_config_save: bool
     pub pending_autostart_sync: Option<bool>
+
+    pub app_update: Option<AppRelease>
+    pub app_update_checking: bool
+    pub app_update_downloading: bool
+    pub app_update_note: str
+    pub should_quit_for_update: bool
 }
 
 pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
@@ -262,6 +272,11 @@ pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
         auto_update_after_check: auto_upd,
         pending_config_save: false,
         pending_autostart_sync: .None,
+        app_update: .None,
+        app_update_checking: false,
+        app_update_downloading: false,
+        app_update_note: "Current version: v$APP_VERSION",
+        should_quit_for_update: false,
     }
     queue_all_visible_icons(mut state)
     state
@@ -449,13 +464,10 @@ priv fn draw_sidebar(mut v: ui.View<Msg>, s: AppState) {
             } else {
                 let mark_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xc81d25u32, 1.0)), radius: 8.0 })
                 v.col("mark", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: mark_st }) { mut v =>
-                    v.text("w", "W", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_BOLD), color: .Some(c_text()) }))
+                    v.text("b", "B", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_BOLD), color: .Some(c_text()) }))
                 }
             }
-            v.col("brand_txt", ui.Box { gap: 1.0 }) { mut v =>
-                v.text("name", "BloodForge", title_st)
-                v.text("sub", "Blood · WoW Only", sub_st)
-            }
+            v.text("name", "BloodForge", title_st)
         }
         ui.kit.divider_h(mut v, "sb_div1", .Dark)
 
@@ -475,6 +487,13 @@ priv fn draw_sidebar(mut v: ui.View<Msg>, s: AppState) {
         }
 
         ui.kit.divider_h(mut v, "sb_div2", .Dark)
+
+        // App update banner when a newer GitHub Release is available
+        if s.app_update is .Some(rel) {
+            v.col("sb_upd_wrap", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+                cf_cta_button(mut v, "sb_upd_btn", if s.app_update_downloading { "Updating..." } else { "Update to ${rel.tag}" }, s.app_update_downloading, .DownloadAndRelaunchApp)
+            }
+        }
 
         // Settings button with vector cog icon
         let in_settings = s.tab == .Settings
@@ -869,6 +888,30 @@ priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
             }
         }
 
+        v.col("card_app_upd", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+            v.text("tu", "BloodForge App Updates (GitHub Releases)", lbl_st)
+            v.text("tu_sub", s.app_update_note, sub_st)
+            v.row("tu_acts", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                ui.kit.button(
+                    mut v,
+                    "btn_chk_app",
+                    if s.app_update_checking { "Checking..." } else { "Check for App Updates" },
+                    ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: s.app_update_checking || s.app_update_downloading },
+                    .Dark,
+                    .CheckAppUpdate,
+                )
+                if s.app_update is .Some(rel) {
+                    cf_cta_button(
+                        mut v,
+                        "btn_dl_app",
+                        if s.app_update_downloading { "Downloading & Relaunching..." } else { "Download & Relaunch (${rel.tag})" },
+                        s.app_update_downloading,
+                        .DownloadAndRelaunchApp,
+                    )
+                }
+            }
+        }
+
         v.col("card_fl", ui.Box { w: .Fill, gap: 8.0, style: card_st }) { mut v =>
             v.text("tf", "Detected WoW Flavors", lbl_st)
             for i in 0..s.flavors.len() {
@@ -1173,6 +1216,21 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.pending_config_save = true
             s.status_msg = if s.config.auto_update_all { "Enabled auto-update all addons on launch" } else { "Disabled auto-update all addons on launch" }
             s.status_is_err = false
+        }
+        .CheckAppUpdate => {
+            s.app_update_checking = true
+            s.app_update_note = "Checking GitHub Releases ($GITHUB_REPO)..."
+            s.status_msg = "Checking for BloodForge updates..."
+            s.status_is_err = false
+            s.pending = .CheckAppUpdate
+        }
+        .DownloadAndRelaunchApp => {
+            if s.app_update.is_some() {
+                s.app_update_downloading = true
+                s.status_msg = "Downloading BloodForge update from GitHub..."
+                s.status_is_err = false
+                s.pending = .DownloadAppUpdate
+            }
         }
         .DismissStatus => s.status_msg = ""
         .OpenAddonsFolder => {
@@ -1480,6 +1538,48 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
             apply_bg_event(mut s, mut sh, move ev)
             changed = true
         }
+        .CheckAppUpdate => {
+            s.app_update_checking = false
+            match check_github_release() {
+                .Ok(.Some(rel)) => {
+                    let tag = rel.tag.clone()
+                    s.app_update_note = "Update available: $tag (installed: v$APP_VERSION)"
+                    s.status_msg = "BloodForge $tag is available! Click Download & Relaunch."
+                    s.status_is_err = false
+                    s.app_update = .Some(move rel)
+                }
+                .Ok(.None) => {
+                    s.app_update = .None
+                    s.app_update_note = "BloodForge v$APP_VERSION is up to date."
+                    s.status_msg = "BloodForge v$APP_VERSION is up to date."
+                    s.status_is_err = false
+                }
+                .Err(err) => {
+                    s.app_update_note = err.clone()
+                    s.status_msg = err
+                    s.status_is_err = true
+                }
+            }
+            changed = true
+        }
+        .DownloadAppUpdate => {
+            s.app_update_downloading = false
+            if s.app_update is .Some(rel) {
+                match download_and_relaunch(rel.clone()) {
+                    .Ok(_) => {
+                        s.status_msg = "Update downloaded! Relaunching BloodForge..."
+                        s.status_is_err = false
+                        s.should_quit_for_update = true
+                    }
+                    .Err(err) => {
+                        s.app_update_note = err.clone()
+                        s.status_msg = err
+                        s.status_is_err = true
+                    }
+                }
+            }
+            changed = true
+        }
     }
 
     // Load up to 6 uncached icons per tick (already-cached RGBA icons were prewarmed before Frame 1!)
@@ -1662,6 +1762,7 @@ pub fn main() -> u8 {
             if !open { break }
 
             let did_work = process_effects(mut app, mut sh)
+            if app.should_quit_for_update { break }
             if did_work {
                 w.invalidate()
             }
