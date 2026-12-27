@@ -1,6 +1,6 @@
 namespace bloodforge
 
-pub const APP_VERSION: str = "0.1.1"
+pub const APP_VERSION: str = "0.1.2"
 pub const GITHUB_REPO: str = "ssesfahani/bloodforge"
 
 pub struct AppRelease {

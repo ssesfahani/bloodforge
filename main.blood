@@ -322,6 +322,9 @@ pub struct AppState {
     pub settings_scroll_y: f32
     pub settings_view_h: f32
     pub settings_content_h: f32
+    pub detail_scroll_y: f32
+    pub detail_view_h: f32
+    pub detail_content_h: f32
     pub center_w: f32
 }
 
@@ -408,6 +411,9 @@ pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
         settings_scroll_y: 0.0,
         settings_view_h: 620.0,
         settings_content_h: 0.0,
+        detail_scroll_y: 0.0,
+        detail_view_h: 560.0,
+        detail_content_h: 0.0,
         center_w: 1053.0,
     }
     queue_all_visible_icons(mut state)
@@ -1272,7 +1278,8 @@ priv fn draw_detail_page(mut v: ui.View<Msg>, s: AppState, d: DetailView) {
         }
 
         // Scrollable detail body
-        v.scroll("d_scroll", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
+        v.row("d_scroll_wrap", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+            v.scroll("d_scroll", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
             // Hero header card
             v.row("d_hero", ui.Box { w: .Fill, gap: 16.0, align: .Center, style: card_st }) { mut v =>
                 draw_addon_icon(mut v, s, "d_ico", d.name, d.icon_url, 72.0)
@@ -1491,6 +1498,8 @@ priv fn draw_detail_page(mut v: ui.View<Msg>, s: AppState, d: DetailView) {
                     }
                 }
             }
+            }
+            draw_v_scrollbar(mut v, "d_sb", s.detail_scroll_y, s.detail_view_h, s.detail_content_h)
         }
     }
 }
@@ -1918,6 +1927,8 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .OpenDetailInstalled(idx) => {
             if idx < s.installed.len() {
                 s.pack_panel_open = false
+                s.detail_scroll_y = 0.0
+                s.detail_content_h = 0.0
                 let a = s.installed[idx].clone()
                 let mid = a.curse_mod_id
                 let has_upd = a.status is .UpdateAvailable
@@ -1948,6 +1959,8 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .OpenDetailMod(idx) => {
             if idx < s.browse_results.len() {
                 s.pack_panel_open = false
+                s.detail_scroll_y = 0.0
+                s.detail_content_h = 0.0
                 let m = s.browse_results[idx].clone()
                 let inst_opt = is_mod_installed(s, m.id)
                 let folders = match inst_opt { .Some(ia) => ia.folders, .None => [] }
@@ -2051,7 +2064,11 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 s.pending_open_url = .Some(move url)
             }
         }
-        .CloseDetail => s.detail = .None
+        .CloseDetail => {
+            s.detail = .None
+            s.detail_scroll_y = 0.0
+            s.detail_content_h = 0.0
+        }
         .TogglePackPanel => {
             s.pack_panel_open = !s.pack_panel_open
             if s.pack_panel_open {
@@ -3232,6 +3249,8 @@ priv fn run_app() -> u8
         let my_sb_id = ui.key("viewport").child("root").child("body").child("center").child("my_addons").child("my_scroll_wrap").child("my_sb")
         let settings_id = ui.key("viewport").child("root").child("body").child("center").child("settings_scroll_wrap").child("settings_scroll")
         let settings_sb_id = ui.key("viewport").child("root").child("body").child("center").child("settings_scroll_wrap").child("settings_sb")
+        let detail_id = ui.key("viewport").child("root").child("body").child("center").child("detail_page").child("d_scroll_wrap").child("d_scroll")
+        let detail_sb_id = ui.key("viewport").child("root").child("body").child("center").child("detail_page").child("d_scroll_wrap").child("d_sb")
         let dragging_sb = false
         let sb_hover = false
         let drag_grab_off: f32 = 0.0
@@ -3252,11 +3271,15 @@ priv fn run_app() -> u8
 
             // Handle click-and-drag on the vertical scrollbar track/thumb using exact laid-out content_h
             let sb_changed = false
-            let active_list_id = if app.tab == .Browse { browse_id } else if app.tab == .MyAddons { my_id } else { settings_id }
-            let active_sb_id = if app.tab == .Browse { browse_sb_id } else if app.tab == .MyAddons { my_sb_id } else { settings_sb_id }
+            let active_list_id = if app.detail.is_some() { detail_id } else if app.tab == .Browse { browse_id } else if app.tab == .MyAddons { my_id } else { settings_id }
+            let active_sb_id = if app.detail.is_some() { detail_sb_id } else if app.tab == .Browse { browse_sb_id } else if app.tab == .MyAddons { my_sb_id } else { settings_sb_id }
             let active_content_h = exact_content_h(w, active_list_id, 0.0)
+            let modal_open = match app.detail {
+                .Some(d) => d.screenshot_modal_open
+                .None => app.pack_panel_open
+            }
 
-            if w.rect_of(active_sb_id) is .Some(sr) {
+            if !modal_open && w.rect_of(active_sb_id) is .Some(sr) {
                 let max_scroll = active_content_h - sr.h
                 if max_scroll > 1.0 && sr.h > 20.0 {
                     let raw_thumb = sr.h * (sr.h / active_content_h)
@@ -3372,7 +3395,17 @@ priv fn run_app() -> u8
             }
 
             // Sync exact scroll offsets, viewport heights, and laid-out content heights for live scrollbars
-            if app.tab == .Browse {
+            if app.detail.is_some() {
+                let sy = w.scroll_of(detail_id)
+                let vh = match w.rect_of(detail_id) { .Some(r) => r.h, .None => app.detail_view_h }
+                let ch = exact_content_h(w, detail_id, app.detail_content_h)
+                if (sy - app.detail_scroll_y) > 0.5 || (app.detail_scroll_y - sy) > 0.5 || (vh - app.detail_view_h) > 0.5 || (app.detail_view_h - vh) > 0.5 || (ch - app.detail_content_h) > 0.5 || (app.detail_content_h - ch) > 0.5 {
+                    app.detail_scroll_y = sy
+                    app.detail_view_h = vh
+                    app.detail_content_h = ch
+                    sb_changed = true
+                }
+            } else if app.tab == .Browse {
                 let sy = w.scroll_of(browse_id)
                 let vh = match w.rect_of(browse_id) { .Some(r) => r.h, .None => app.browse_view_h }
                 let ch = exact_content_h(w, browse_id, app.browse_content_h)
