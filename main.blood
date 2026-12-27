@@ -71,6 +71,15 @@ pub enum BgJob {
     FetchIcon {
         url: str
     },
+    ImportPack {
+        api_key: str
+        flavor_key: str
+        flavor_type_id: u64
+        addons_dir: str
+        channel: ReleaseChannel
+        mod_ids: Vec<u64>
+        existing: Vec<InstalledAddon>
+    },
 }
 
 pub enum BgEvent {
@@ -100,6 +109,13 @@ pub enum BgEvent {
         fail_count: u64
         rescanned: Vec<InstalledAddon>
     },
+    PackImportDone {
+        flavor_key: str
+        ok_count: u64
+        fail_count: u64
+        rescanned: Vec<InstalledAddon>
+        err: Option<str>
+    },
     DetailLoaded {
         mod_id: u64
         files: Vec<CfFile>
@@ -121,6 +137,10 @@ pub enum PendingWork {
     LoadDetailFiles { mod_id: u64 },
     CheckAppUpdate,
     DownloadAppUpdate,
+    CopyPackCode,
+    SavePackFile,
+    PastePackFromClipboard,
+    ImportPack { mod_ids: Vec<u64> },
 }
 
 pub struct DetailView {
@@ -149,6 +169,16 @@ pub enum Msg {
     OpenDetailInstalled(u64),
     OpenDetailMod(u64),
     CloseDetail,
+    TogglePackPanel,
+    ClosePackPanel,
+    CopyPackCode,
+    SavePackFile,
+    SetPackImportText(str),
+    PastePackFromClipboard,
+    PreviewPackCode,
+    ClearPackImport,
+    TogglePackSkipInstalled,
+    RunImportPack,
     SetSearchText(str),
     RunSearch,
     SetSort(SortField),
@@ -195,6 +225,13 @@ pub struct AppState {
     pub browse_loaded_flavor: u64
 
     pub detail: Option<DetailView>
+
+    pub pack_panel_open: bool
+    pub pack_import_text: str
+    pub pack_preview: Option<AddonPack>
+    pub pack_parse_err: str
+    pub pack_skip_installed: bool
+    pub pack_importing: bool
 
     pub settings_root: str
     pub settings_api_key: str
@@ -277,6 +314,12 @@ pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
         browse_loading: false,
         browse_loaded_flavor: 0,
         detail: .None,
+        pack_panel_open: false,
+        pack_import_text: "",
+        pack_preview: .None,
+        pack_parse_err: "",
+        pack_skip_installed: true,
+        pack_importing: false,
         status_msg: if auto_upd { "Auto-checking for addon updates..." } else if should_check { "Scanning & checking updates..." } else { "" },
         status_is_err: false,
         icons: Map.new<str, ui.ImageId>(),
@@ -521,6 +564,9 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
             if s.detail is .Some(d) {
                 v.rect("sep2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(c_border()) }) })
                 draw_detail_panel(mut v, s, d)
+            } else if s.pack_panel_open {
+                v.rect("sep2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(c_border()) }) })
+                draw_pack_panel(mut v, s)
             }
         }
         if !s.status_msg.is_empty() {
@@ -683,6 +729,13 @@ priv fn draw_header(mut v: ui.View<Msg>, s: AppState) {
                 if s.updating_all { "Updating..." } else if upds > 0 { "Update All ($upds)" } else { "Update All" },
                 upds == 0 || s.updating_all,
                 .UpdateAll,
+            )
+            filter_chip(
+                mut v,
+                "btn_pack",
+                "Import / Export",
+                s.pack_panel_open,
+                .TogglePackPanel,
             )
             ui.kit.button(
                 mut v,
@@ -1142,6 +1195,180 @@ priv fn draw_detail_panel(mut v: ui.View<Msg>, s: AppState, d: DetailView) {
     }
 }
 
+priv fn draw_pack_panel(mut v: ui.View<Msg>, s: AppState) {
+    let pnl_st = v.style(ui.Style { bg: .Some(c_bg_sidebar()), pad: ui.Insets.all(16.0) })
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_bg_card())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 8.0
+        pad: ui.Insets.all(12.0)
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(c_bg_alt())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        color: .Some(c_text())
+    })
+    let sec_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(c_faint()) })
+    let lbl_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_muted()) })
+    let clip_st = v.style(ui.Style { clip_children: true })
+
+    let f_name = match active_flavor(s) { .Some(f) => f.short_name, .None => "WoW" }
+    let matched_count: u64 = 0
+    for a in s.installed {
+        if a.curse_mod_id.is_some() { matched_count += 1 }
+    }
+    let local_only_count = s.installed.len() - matched_count
+
+    v.col("pack_panel", ui.Box { w: .Fixed { pt: 360.0 }, h: .Fill, gap: 12.0, style: pnl_st }) { mut v =>
+        v.row("p_hdr", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.col("p_t", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.text("nm", "Import / Export Pack", v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
+                v.text("sub", "Accountless one-click sharing for $f_name", sub_st)
+            }
+            ui.kit.button(mut v, "p_close", "Close", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ClosePackPanel)
+        }
+        ui.kit.divider_h(mut v, "p_div1", .Dark)
+
+        v.scroll("p_scroll", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+            // Export card
+            v.col("exp_card", ui.Box { w: .Fill, gap: 8.0, style: card_st }) { mut v =>
+                v.text("eh", "EXPORT CURRENT FLAVOR", sec_st)
+                let exp_desc = if matched_count == 0 {
+                    "No CurseForge-matched addons in $f_name yet. Click Refresh to match installed addons."
+                } else if local_only_count > 0 {
+                    "$matched_count CurseForge addon(s) ready to share ($local_only_count local-only excluded)."
+                } else {
+                    "$matched_count CurseForge addon(s) ready to copy as a compact BF1:... share code."
+                }
+                v.text("ed", exp_desc, sub_st)
+                v.row("e_acts", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    cf_cta_button(mut v, "btn_copy_pack", "Copy Pack Code", matched_count == 0, .CopyPackCode)
+                    ui.kit.button(
+                        mut v,
+                        "btn_save_pack",
+                        "Save .bloodpack",
+                        ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: matched_count == 0 },
+                        .Dark,
+                        .SavePackFile,
+                    )
+                }
+            }
+
+            // Import card
+            v.col("imp_card", ui.Box { w: .Fill, gap: 8.0, style: card_st }) { mut v =>
+                v.text("ih", "IMPORT ADDON PACK", sec_st)
+                v.text("id", "Paste a friend's BF1:... code or .bloodpack JSON to install missing addons into $f_name.", sub_st)
+                v.row("i_clip_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    ui.kit.button(
+                        mut v,
+                        "btn_paste_pack",
+                        "Paste & Preview",
+                        ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: s.pack_importing },
+                        .Dark,
+                        .PastePackFromClipboard,
+                    )
+                    ui.kit.button(
+                        mut v,
+                        "btn_prev_pack",
+                        "Preview",
+                        ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: s.pack_import_text.trim().is_empty() || s.pack_importing },
+                        .Dark,
+                        .PreviewPackCode,
+                    )
+                    if !s.pack_import_text.is_empty() || s.pack_preview.is_some() {
+                        ui.kit.button(
+                            mut v,
+                            "btn_clr_pack",
+                            "Clear",
+                            ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: s.pack_importing },
+                            .Dark,
+                            .ClearPackImport,
+                        )
+                    }
+                }
+                v.field("pack_in", "Paste BF1:... code or .bloodpack JSON...", s.pack_import_text, ui.FieldSpec { style: field_st }) { move next =>
+                    .SetPackImportText(move next)
+                }
+                if !s.pack_parse_err.is_empty() {
+                    v.text("p_err", s.pack_parse_err, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_red()) }))
+                }
+            }
+
+            // Preview & 1-click Install section
+            if s.pack_preview is .Some(pack) {
+                let total_n = pack.addons.len()
+                let already_n: u64 = 0
+                for entry in pack.addons {
+                    if is_mod_installed(s, entry.mod_id).is_some() {
+                        already_n += 1
+                    }
+                }
+                let missing_n = total_n - already_n
+                let to_install_n = if s.pack_skip_installed { missing_n } else { total_n }
+                let origin_lbl = if pack.flavor_name.is_empty() { "WoW Pack" } else { pack.flavor_name }
+
+                v.col("prev_card", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+                    v.row("pr_top", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                        v.text("pr_h", "PACK PREVIEW", sec_st)
+                        v.space()
+                        ui.kit.badge(mut v, "pr_fl", origin_lbl, .Neutral, .Dark)
+                        if !pack.channel.is_empty() {
+                            ui.kit.badge(mut v, "pr_ch", pack.channel, .Neutral, .Dark)
+                        }
+                    }
+                    v.text("pr_sum", "$total_n addon(s) · $missing_n new · $already_n already installed", lbl_st)
+
+                    setting_switch_row(
+                        mut v,
+                        "sw_skip_inst",
+                        "Skip already installed",
+                        "Only download addons missing from $f_name.",
+                        s.pack_skip_installed,
+                        .TogglePackSkipInstalled,
+                    )
+
+                    v.row("pr_go", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        if s.pack_importing {
+                            ui.kit.spinner(mut v, "imp_spin", 14.0, c_orange())
+                        }
+                        let cta_lbl = if s.pack_importing {
+                            "Importing..."
+                        } else if to_install_n == 0 {
+                            "All Addons Installed"
+                        } else if s.pack_skip_installed {
+                            "Install $to_install_n Missing Addon(s)"
+                        } else {
+                            "Install All $to_install_n Addon(s)"
+                        }
+                        cf_cta_button(mut v, "btn_run_imp", cta_lbl, to_install_n == 0 || s.pack_importing, .RunImportPack)
+                    }
+
+                    ui.kit.divider_h(mut v, "pr_div", .Dark)
+                    for i in 0..pack.addons.len() {
+                        let entry = pack.addons[i]
+                        let is_inst = is_mod_installed(s, entry.mod_id).is_some()
+                        v.row_ix(i, ui.Box { w: .Fill, pad: ui.Insets.xy(8.0, 6.0), gap: 8.0, align: .Center, style: v.style(ui.Style { bg: .Some(c_bg_alt()), radius: 6.0 }) }) { mut v =>
+                            v.col("en_i", ui.Box { w: .Fill, style: clip_st }) { mut v =>
+                                v.text("en_n", entry.name, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
+                            }
+                            if is_inst {
+                                ui.kit.badge(mut v, "en_b", "Installed", .Ok, .Dark)
+                            } else {
+                                ui.kit.badge(mut v, "en_b", "New", .Accent, .Dark)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn draw_status_bar(mut v: ui.View<Msg>, s: AppState) {
     let st = v.style(ui.Style {
         bg: .Some(if s.status_is_err { c_red().with_alpha(0.18) } else { c_bg_alt() })
@@ -1252,6 +1479,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .OpenDetailInstalled(idx) => {
             if idx < s.installed.len() {
+                s.pack_panel_open = false
                 let a = s.installed[idx].clone()
                 let mid = a.curse_mod_id
                 s.detail = .Some(DetailView {
@@ -1272,6 +1500,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .OpenDetailMod(idx) => {
             if idx < s.browse_results.len() {
+                s.pack_panel_open = false
                 let m = s.browse_results[idx].clone()
                 let folders = match is_mod_installed(s, m.id) { .Some(ia) => ia.folders, .None => [] }
                 let mid = m.id
@@ -1292,6 +1521,87 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             }
         }
         .CloseDetail => s.detail = .None
+        .TogglePackPanel => {
+            s.pack_panel_open = !s.pack_panel_open
+            if s.pack_panel_open {
+                s.detail = .None
+            }
+        }
+        .ClosePackPanel => s.pack_panel_open = false
+        .CopyPackCode => {
+            s.pending = .CopyPackCode
+        }
+        .SavePackFile => {
+            s.pending = .SavePackFile
+        }
+        .SetPackImportText(t) => {
+            s.pack_import_text = move t
+            if s.pack_import_text.trim().is_empty() {
+                s.pack_preview = .None
+                s.pack_parse_err = ""
+            } else {
+                match decode_addon_pack(s.pack_import_text) {
+                    .Ok(pack) => {
+                        s.pack_preview = .Some(move pack)
+                        s.pack_parse_err = ""
+                    }
+                    .Err(_) => {
+                        s.pack_preview = .None
+                    }
+                }
+            }
+        }
+        .PastePackFromClipboard => {
+            s.pending = .PastePackFromClipboard
+        }
+        .PreviewPackCode => {
+            match decode_addon_pack(s.pack_import_text) {
+                .Ok(pack) => {
+                    let cnt = pack.addons.len()
+                    s.pack_preview = .Some(move pack)
+                    s.pack_parse_err = ""
+                    s.status_msg = "Loaded pack preview ($cnt addon(s))."
+                    s.status_is_err = false
+                }
+                .Err(err) => {
+                    s.pack_preview = .None
+                    s.pack_parse_err = err.clone()
+                    s.status_msg = err
+                    s.status_is_err = true
+                }
+            }
+        }
+        .ClearPackImport => {
+            s.pack_import_text = ""
+            s.pack_preview = .None
+            s.pack_parse_err = ""
+        }
+        .TogglePackSkipInstalled => {
+            s.pack_skip_installed = !s.pack_skip_installed
+        }
+        .RunImportPack => {
+            if !s.pack_importing {
+                if s.pack_preview is .Some(pack) {
+                    let ids: Vec<u64> = []
+                    for entry in pack.addons {
+                        let already = is_mod_installed(s, entry.mod_id).is_some()
+                        if !s.pack_skip_installed || !already {
+                            ids.push(entry.mod_id)
+                        }
+                    }
+                    if ids.is_empty() {
+                        s.status_msg = "All addons in this pack are already installed."
+                        s.status_is_err = false
+                    } else {
+                        let cnt = ids.len()
+                        s.pack_importing = true
+                        s.status_msg = "Importing $cnt addon(s) from pack..."
+                        s.status_is_err = false
+                        s.pending = .ImportPack { mod_ids: move ids }
+                    }
+                }
+            }
+        }
         .SetSearchText(t) => s.search_text = move t
         .RunSearch => {
             s.browse_page = 0
@@ -1516,6 +1826,90 @@ priv fn run_bg_job(move job: BgJob) -> BgEvent needs { std.sys.Env, std.sys.Fs, 
         .FetchIcon { url } => {
             let img = fetch_icon_rgba(url)
             .IconDecoded { url, img: move img }
+        }
+        .ImportPack { api_key, flavor_key, flavor_type_id, addons_dir, channel, mod_ids, existing } => {
+            if api_key.trim().is_empty() {
+                return .PackImportDone {
+                    flavor_key,
+                    ok_count: 0,
+                    fail_count: 0,
+                    rescanned: [],
+                    err: .Some("CurseForge API key is missing. Set it in Settings before importing a pack."),
+                }
+            }
+            let fetched_mods: Vec<CfMod> = []
+            let chunk_start: u64 = 0
+            while chunk_start < mod_ids.len() {
+                let chunk_end = std.num.min(chunk_start + 50u64, mod_ids.len())
+                let batch: Vec<u64> = []
+                for bi in chunk_start..chunk_end {
+                    batch.push(mod_ids[bi])
+                }
+                match cf_get_mods_by_ids(api_key, move batch) {
+                    .Ok(ms) => {
+                        for m in ms { fetched_mods.push(m.clone()) }
+                    }
+                    .Err(e) => {
+                        return .PackImportDone {
+                            flavor_key,
+                            ok_count: 0,
+                            fail_count: mod_ids.len(),
+                            rescanned: [],
+                            err: .Some(e),
+                        }
+                    }
+                }
+                chunk_start = chunk_end
+            }
+
+            let ok_n: u64 = 0
+            let fail_n: u64 = 0
+            let handled: Set<u64> = Set.new<u64>()
+            for cf_mod in fetched_mods {
+                let _ = handled.insert(cf_mod.id)
+                let chosen = cf_mod.best_file_for_flavor(flavor_type_id, channel)
+                if chosen.is_none() {
+                    if cf_get_mod_files(api_key, cf_mod.id, flavor_type_id) is .Ok(files) {
+                        for f in files {
+                            if channel.allows(f.release_type) { chosen = .Some(f.clone()); break }
+                        }
+                        if chosen.is_none() && !files.is_empty() {
+                            chosen = .Some(files[0].clone())
+                        }
+                    }
+                }
+                match chosen {
+                    .Some(file) => {
+                        let prev: Vec<str> = []
+                        for a in existing {
+                            if a.curse_mod_id == .Some(cf_mod.id) {
+                                prev = a.folders.clone()
+                                break
+                            }
+                        }
+                        if install_or_update_addon(addons_dir, cf_mod.clone(), file, move prev).is_ok() {
+                            ok_n += 1
+                        } else {
+                            fail_n += 1
+                        }
+                    }
+                    .None => {
+                        fail_n += 1
+                    }
+                }
+            }
+            for mid in mod_ids {
+                if !handled.contains(mid) { fail_n += 1 }
+            }
+
+            let rescanned = scan_installed_addons(addons_dir)
+            .PackImportDone {
+                flavor_key,
+                ok_count: ok_n,
+                fail_count: fail_n,
+                rescanned: move rescanned,
+                err: .None,
+            }
         }
     }
 }
@@ -1757,6 +2151,109 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
             }
             changed = true
         }
+        .CopyPackCode => {
+            if active_flavor(s) is .Some(fl) {
+                let pack = build_addon_pack(fl.key, fl.name, s.config.release_channel, s.installed.clone())
+                if pack.addons.is_empty() {
+                    s.status_msg = "No CurseForge-matched addons to export in ${fl.short_name}. Click Refresh first."
+                    s.status_is_err = true
+                } else {
+                    let cnt = pack.addons.len()
+                    let code = encode_addon_pack(move pack)
+                    match copy_text_to_clipboard(code) {
+                        .None => {
+                            s.status_msg = "Copied $cnt-addon ${fl.short_name} pack code to clipboard!"
+                            s.status_is_err = false
+                        }
+                        .Some(err) => {
+                            s.status_msg = err
+                            s.status_is_err = true
+                        }
+                    }
+                }
+            }
+            changed = true
+        }
+        .SavePackFile => {
+            if active_flavor(s) is .Some(fl) {
+                let pack = build_addon_pack(fl.key.clone(), fl.name.clone(), s.config.release_channel, s.installed.clone())
+                if pack.addons.is_empty() {
+                    s.status_msg = "No CurseForge-matched addons to export in ${fl.short_name}."
+                    s.status_is_err = true
+                } else {
+                    let cnt = pack.addons.len()
+                    match save_pack_file(fl.key, move pack) {
+                        .Ok(path) => {
+                            s.status_msg = "Saved $cnt-addon pack to $path"
+                            s.status_is_err = false
+                        }
+                        .Err(err) => {
+                            s.status_msg = err
+                            s.status_is_err = true
+                        }
+                    }
+                }
+            }
+            changed = true
+        }
+        .PastePackFromClipboard => {
+            match read_text_from_clipboard() {
+                .Ok(txt) => {
+                    if txt.is_empty() {
+                        s.pack_preview = .None
+                        s.pack_parse_err = "Clipboard is empty."
+                        s.status_msg = "Clipboard is empty."
+                        s.status_is_err = true
+                    } else {
+                        s.pack_import_text = txt.clone()
+                        match decode_addon_pack(txt) {
+                            .Ok(pack) => {
+                                let cnt = pack.addons.len()
+                                s.pack_preview = .Some(move pack)
+                                s.pack_parse_err = ""
+                                s.status_msg = "Pasted pack from clipboard ($cnt addon(s) ready to import)."
+                                s.status_is_err = false
+                            }
+                            .Err(err) => {
+                                s.pack_preview = .None
+                                s.pack_parse_err = err.clone()
+                                s.status_msg = err
+                                s.status_is_err = true
+                            }
+                        }
+                    }
+                }
+                .Err(err) => {
+                    s.pack_parse_err = err.clone()
+                    s.status_msg = err
+                    s.status_is_err = true
+                }
+            }
+            changed = true
+        }
+        .ImportPack { mod_ids } => {
+            if active_flavor(s) is .Some(fl) {
+                if !fl.installed {
+                    s.pack_importing = false
+                    s.status_msg = "${fl.name} is not installed locally — select an installed WoW flavor first."
+                    s.status_is_err = true
+                } else {
+                    let ev = run_bg_job(.ImportPack {
+                        api_key: s.config.api_key.clone(),
+                        flavor_key: fl.key,
+                        flavor_type_id: fl.cf_version_type_id,
+                        addons_dir: fl.addons_dir,
+                        channel: s.config.release_channel,
+                        mod_ids: move mod_ids,
+                        existing: s.installed.clone(),
+                    })
+                    apply_bg_event(mut s, mut sh, move ev)
+                }
+            } else {
+                s.pack_importing = false
+            }
+            changed = true
+        }
     }
 
     if s.pending_auto_app_update && (s.pending is .None) {
@@ -1903,6 +2400,31 @@ priv fn apply_bg_event(mut s: AppState, mut sh: ui.Window, move ev: BgEvent) nee
             s.status_msg = if fail_count == 0 { "Updated $ok_count addon(s) successfully!" } else { "Updated $ok_count, $fail_count failed." }
             s.status_is_err = fail_count > 0
             s.pending = .CheckUpdates
+        }
+        .PackImportDone { flavor_key, ok_count, fail_count, rescanned, err } => {
+            s.pack_importing = false
+            match err {
+                .Some(e) => {
+                    s.status_msg = e
+                    s.status_is_err = true
+                }
+                .None => {
+                    s.flavor_cache.insert(flavor_key.clone(), rescanned.clone())
+                    save_disk_addon_cache(s.flavor_cache)
+                    if active_flavor(s) is .Some(cur) && cur.key == flavor_key {
+                        s.installed = move rescanned
+                        queue_all_visible_icons(mut s)
+                        prewarm_cached_icons(mut s, mut sh)
+                    }
+                    s.status_msg = if fail_count == 0 {
+                        "Imported $ok_count addon(s) from pack!"
+                    } else {
+                        "Imported $ok_count addon(s), $fail_count failed or unavailable for this flavor."
+                    }
+                    s.status_is_err = fail_count > 0
+                    if ok_count > 0 { s.pending = .CheckUpdates }
+                }
+            }
         }
         .DetailLoaded { mod_id, files, cf_mod } => {
             if s.detail is .Some(d_v) {

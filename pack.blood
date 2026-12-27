@@ -1,0 +1,322 @@
+namespace bloodforge
+
+pub const PACK_PREFIX: str = "BF1:"
+
+@derive(std.Json)
+pub struct AddonPackEntry {
+    pub mod_id: u64
+    pub name: str = ""
+}
+
+@derive(std.Json)
+pub struct AddonPack {
+    pub v: u64 = 1u64
+    pub flavor_key: str = ""
+    pub flavor_name: str = ""
+    pub channel: str = "Release"
+    pub addons: Vec<AddonPackEntry> = []
+}
+
+priv fn b64url_encode(input: str) -> str {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    let n = input.len()
+    let out = std.bytes.Bytes.with_capacity(((n + 2u64) / 3u64) * 4u64)
+    let i: u64 = 0
+    while i + 3u64 <= n {
+        let b0 = input.byte(i)
+        let b1 = input.byte(i + 1u64)
+        let b2 = input.byte(i + 2u64)
+        let c0 = b0 >> 2u8
+        let c1 = ((b0 & 3u8) << 4u8) | (b1 >> 4u8)
+        let c2 = ((b1 & 15u8) << 2u8) | (b2 >> 6u8)
+        let c3 = b2 & 63u8
+        out.push_byte(alphabet.byte(c0.to_u64()))
+        out.push_byte(alphabet.byte(c1.to_u64()))
+        out.push_byte(alphabet.byte(c2.to_u64()))
+        out.push_byte(alphabet.byte(c3.to_u64()))
+        i += 3u64
+    }
+    let rem = n - i
+    if rem == 1u64 {
+        let b0 = input.byte(i)
+        let c0 = b0 >> 2u8
+        let c1 = (b0 & 3u8) << 4u8
+        out.push_byte(alphabet.byte(c0.to_u64()))
+        out.push_byte(alphabet.byte(c1.to_u64()))
+    } else if rem == 2u64 {
+        let b0 = input.byte(i)
+        let b1 = input.byte(i + 1u64)
+        let c0 = b0 >> 2u8
+        let c1 = ((b0 & 3u8) << 4u8) | (b1 >> 4u8)
+        let c2 = (b1 & 15u8) << 2u8
+        out.push_byte(alphabet.byte(c0.to_u64()))
+        out.push_byte(alphabet.byte(c1.to_u64()))
+        out.push_byte(alphabet.byte(c2.to_u64()))
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn b64_sextet(b: u8) -> Option<u8> {
+    if b >= 65u8 && b <= 90u8 { return .Some(b - 65u8) }
+    if b >= 97u8 && b <= 122u8 { return .Some((b - 97u8) + 26u8) }
+    if b >= 48u8 && b <= 57u8 { return .Some((b - 48u8) + 52u8) }
+    if b == 45u8 || b == 43u8 { return .Some(62u8) } // '-' or '+'
+    if b == 95u8 || b == 47u8 { return .Some(63u8) } // '_' or '/'
+    .None
+}
+
+priv fn b64url_decode(input: str) -> Result<str, str> {
+    let vals: Vec<u8> = Vec.with_capacity<u8>(input.len())
+    for i in 0..input.len() {
+        let b = input.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 61u8 {
+            continue
+        }
+        match b64_sextet(b) {
+            .Some(v) => vals.push(v)
+            .None => return .Err("Invalid character in BloodForge pack code.")
+        }
+    }
+    let n = vals.len()
+    if n == 0u64 || (n % 4u64) == 1u64 {
+        return .Err("Incomplete or corrupted BloodForge pack code.")
+    }
+
+    let out = std.bytes.Bytes.with_capacity((n / 4u64) * 3u64 + 3u64)
+    let i: u64 = 0
+    while i + 4u64 <= n {
+        let v0 = vals[i]
+        let v1 = vals[i + 1u64]
+        let v2 = vals[i + 2u64]
+        let v3 = vals[i + 3u64]
+        out.push_byte((v0 << 2u8) | (v1 >> 4u8))
+        out.push_byte(((v1 & 15u8) << 4u8) | (v2 >> 2u8))
+        out.push_byte(((v2 & 3u8) << 6u8) | v3)
+        i += 4u64
+    }
+    let rem = n - i
+    if rem == 2u64 {
+        let v0 = vals[i]
+        let v1 = vals[i + 1u64]
+        out.push_byte((v0 << 2u8) | (v1 >> 4u8))
+    } else if rem == 3u64 {
+        let v0 = vals[i]
+        let v1 = vals[i + 1u64]
+        let v2 = vals[i + 2u64]
+        out.push_byte((v0 << 2u8) | (v1 >> 4u8))
+        out.push_byte(((v1 & 15u8) << 4u8) | (v2 >> 2u8))
+    }
+
+    let decoded = out.to_str() catch {
+        std.Malformed { .. } => return .Err("Pack code did not decode to valid UTF-8.")
+    }
+    .Ok(move decoded)
+}
+
+/// Builds a shareable accountless addon pack from the currently installed CurseForge-matched addons.
+pub fn build_addon_pack(
+    flavor_key: str,
+    flavor_name: str,
+    channel: ReleaseChannel,
+    installed: Vec<InstalledAddon>,
+) -> AddonPack {
+    let seen: Set<u64> = Set.new<u64>()
+    let entries: Vec<AddonPackEntry> = []
+    for a in installed {
+        if a.curse_mod_id is .Some(mid) {
+            if mid > 0u64 && !seen.contains(mid) {
+                let _ = seen.insert(mid)
+                entries.push(AddonPackEntry { mod_id: mid, name: a.name.clone() })
+            }
+        }
+    }
+    AddonPack {
+        v: 1u64,
+        flavor_key,
+        flavor_name,
+        channel: channel.label(),
+        addons: move entries,
+    }
+}
+
+/// Encodes an `AddonPack` into a compact, copy-pasteable `BF1:...` string.
+pub fn encode_addon_pack(pack: AddonPack) -> str {
+    let raw_json = std.json.encode<AddonPack>(pack)
+    let encoded = b64url_encode(raw_json)
+    "${PACK_PREFIX}$encoded"
+}
+
+/// Decodes either a `BF1:...` share code or a raw `.bloodpack` JSON payload.
+pub fn decode_addon_pack(raw: str) -> Result<AddonPack, str> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return .Err("Paste a BF1:... pack code or .bloodpack JSON first.")
+    }
+
+    let json_text = if trimmed.starts_with("BF1:") || trimmed.starts_with("bf1:") {
+        let payload = trimmed[4..trimmed.len()].clone()
+        match b64url_decode(payload) {
+            .Ok(txt) => move txt
+            .Err(e) => return .Err(e)
+        }
+    } else if trimmed.starts_with("{") {
+        trimmed.clone()
+    } else {
+        return .Err("Unrecognized pack format. Expected a BF1:... code or .bloodpack JSON.")
+    }
+
+    let parsed = std.json.decode<AddonPack>(json_text) catch {
+        std.json.Bad { .. } => return .Err("Invalid BloodForge pack JSON.")
+    }
+
+    if parsed.v > 1u64 {
+        return .Err("Pack version v${parsed.v} requires a newer version of BloodForge.")
+    }
+
+    let seen: Set<u64> = Set.new<u64>()
+    let clean: Vec<AddonPackEntry> = []
+    for entry in parsed.addons {
+        if entry.mod_id > 0u64 && !seen.contains(entry.mod_id) {
+            let _ = seen.insert(entry.mod_id)
+            clean.push(AddonPackEntry {
+                mod_id: entry.mod_id,
+                name: if entry.name.trim().is_empty() { "CurseForge #${entry.mod_id}" } else { entry.name.trim() },
+            })
+        }
+    }
+
+    if clean.is_empty() {
+        return .Err("This pack does not contain any CurseForge addons.")
+    }
+
+    .Ok(AddonPack {
+        v: 1u64,
+        flavor_key: parsed.flavor_key.clone(),
+        flavor_name: parsed.flavor_name.clone(),
+        channel: parsed.channel.clone(),
+        addons: move clean,
+    })
+}
+
+/// Copies `text` to the Windows clipboard via a temp file + PowerShell `Set-Clipboard`
+/// (handles arbitrarily large pack codes with zero shell-escaping issues).
+pub fn copy_text_to_clipboard(text: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let dir = appdata_dir()
+    let _ = std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => () }
+    let tmp_path = std.path.join(dir, "clipboard.tmp")
+    let write_err: Option<str> = try {
+        std.sys.write_text(tmp_path.clone(), text)?
+        .None
+    } catch {
+        std.sys.IoError { .. } => .Some("Failed writing temporary clipboard file.")
+    }
+    if write_err.is_some() { return write_err }
+
+    let safe_path = tmp_path.replace("'", "''")
+    let cmd = std.sys.command("powershell.exe")
+    cmd.args.push("-NoProfile")
+    cmd.args.push("-NonInteractive")
+    cmd.args.push("-WindowStyle")
+    cmd.args.push("Hidden")
+    cmd.args.push("-Command")
+    cmd.args.push("Get-Content -Raw -LiteralPath '$safe_path' | Set-Clipboard; Remove-Item -LiteralPath '$safe_path' -ErrorAction SilentlyContinue")
+
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status is std.sys.Exit.Code { code: 0 } {
+            .None
+        } else {
+            .Some("Failed to copy pack code to Windows clipboard.")
+        }
+    } catch {
+        _ => .Some("Failed to invoke powershell.exe for clipboard copy.")
+    }
+}
+
+/// Reads plain text from the Windows clipboard via PowerShell `Get-Clipboard -Raw`.
+pub fn read_text_from_clipboard() -> Result<str, str> needs { std.sys.Process } {
+    let cmd = std.sys.command("powershell.exe")
+    cmd.args.push("-NoProfile")
+    cmd.args.push("-NonInteractive")
+    cmd.args.push("-WindowStyle")
+    cmd.args.push("Hidden")
+    cmd.args.push("-Command")
+    cmd.args.push("Get-Clipboard -Raw")
+
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status is std.sys.Exit.Code { code: 0 } {
+            .Ok(out.stdout.trim())
+        } else {
+            .Err("Could not read text from Windows clipboard.")
+        }
+    } catch {
+        _ => .Err("Failed to invoke powershell.exe for clipboard paste.")
+    }
+}
+
+/// Saves a pretty-printed `.bloodpack` JSON file under `%APPDATA%\bloodforge\packs\`.
+pub fn save_pack_file(flavor_key: str, pack: AddonPack) -> Result<str, str> needs { std.sys.Env, std.sys.Fs } {
+    let dir = std.path.join(appdata_dir(), "packs")
+    let mk_err: Option<str> = try {
+        std.sys.Fs.make_dir_all(dir)?
+        .None
+    } catch {
+        std.sys.IoError { .. } => .Some("Failed to create packs directory.")
+    }
+    if mk_err is .Some(e) { return .Err(e) }
+
+    let clean_key = flavor_key.replace("_", "").trim()
+    let fname = if clean_key.is_empty() { "wow.bloodpack" } else { "$clean_key.bloodpack" }
+    let path = std.path.join(dir, fname)
+    let raw = std.json.encode<AddonPack>(pack)
+    let pretty = std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw }
+    try {
+        std.sys.write_text(path.clone(), pretty)?
+        .Ok(move path)
+    } catch {
+        std.sys.IoError { .. } => .Err("Failed to save .bloodpack file.")
+    }
+}
+
+test "encode and decode addon pack roundtrip" {
+    let pack = AddonPack {
+        v: 1u64,
+        flavor_key: "_retail_",
+        flavor_name: "WoW Retail",
+        channel: "Release",
+        addons: [
+            AddonPackEntry { mod_id: 6124u64, name: "Auctionator" },
+            AddonPackEntry { mod_id: 61284u64, name: "Details! Damage Meter" },
+        ],
+    }
+    let code = encode_addon_pack(pack)
+    assert code.starts_with("BF1:")
+    match decode_addon_pack(code) {
+        .Ok(decoded) => {
+            assert decoded.flavor_key == "_retail_"
+            assert decoded.flavor_name == "WoW Retail"
+            assert decoded.addons.len() == 2u64
+            assert decoded.addons[0].mod_id == 6124u64
+            assert decoded.addons[1].name == "Details! Damage Meter"
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "decode raw json bloodpack and deduplicate" {
+    let raw = "{\"v\":1,\"flavor_key\":\"_classic_\",\"flavor_name\":\"WoW MoP Classic\",\"channel\":\"Release\",\"addons\":[{\"mod_id\":6124,\"name\":\"Auctionator\"},{\"mod_id\":6124,\"name\":\"Duplicate\"},{\"mod_id\":0,\"name\":\"Invalid\"}]}"
+    match decode_addon_pack(raw) {
+        .Ok(decoded) => {
+            assert decoded.addons.len() == 1u64
+            assert decoded.addons[0].mod_id == 6124u64
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "decode rejects invalid pack code" {
+    assert (decode_addon_pack("") is .Err(_))
+    assert (decode_addon_pack("NOT_A_PACK") is .Err(_))
+    assert (decode_addon_pack("BF1:!!!invalid!!!") is .Err(_))
+}

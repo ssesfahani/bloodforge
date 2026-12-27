@@ -15,6 +15,7 @@
   - `pkg/http` (TLS 1.3) for live CurseForge Core API v1 search, update checks, and version lists.
   - `pkg/zip` for CRC-32 & zip-slip validated addon installation and clean uninstalls.
   - `pkg/image` + `ui.Window.upload_image` for real CurseForge addon icons with pre-decoded 64×64 raw RGBA disk caching in `%APPDATA%\bloodforge\icons\`.
+- **Accountless One-Click Import / Export**: Export your active WoW flavor's addon list as a compact `BF1:...` share code (copied straight to your clipboard) or a `.bloodpack` file, and import a friend's pack in one click with live preview and automatic skip-installed detection—no account or cloud login required.
 - **Startup & Automation**: Optional Windows startup registration (`HKCU\...\Run`) and auto-update all addons on launch (both off by default).
 - **Config & Cache**: Stored in `%APPDATA%\bloodforge\config.json` (CurseForge API key, WoW root directory, release channel, and startup preferences).
 
