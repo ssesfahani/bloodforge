@@ -36,9 +36,15 @@ jobs:
       - name: Check, Test, and Build
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          blood pkg fetch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood check --all-errors
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood build bloodforge.main -o bloodforge.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
@@ -62,6 +68,7 @@ jobs:
 
       - name: Check, Test, and Build
         run: |
+          blood pkg fetch
           blood check --all-errors
           blood test
           blood build bloodforge.main -o bloodforge-macos-arm64
