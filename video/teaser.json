@@ -504,7 +504,7 @@
     },
     "txt_85": {
       "type": "text",
-      "text": "~15 MB RAM",
+      "text": "~100 MB RAM",
       "size": 56,
       "color": "#F8FAFC",
       "align": "left",
@@ -512,7 +512,7 @@
     },
     "txt_87": {
       "type": "text",
-      "text": "vs 400+ MB CurseForge RAM",
+      "text": "vs 600 MB\u20131 GB RAM",
       "size": 26,
       "color": "#D97706",
       "align": "left",
@@ -520,7 +520,7 @@
     },
     "txt_89": {
       "type": "text",
-      "text": "Direct3D 12 \u00b7 Zero Chromium",
+      "text": "Native GPU \u00b7 Zero Chromium",
       "size": 21,
       "color": "#A1A1AA",
       "align": "left",
@@ -569,7 +569,7 @@
     },
     "txt_103": {
       "type": "text",
-      "text": "vs ~4.5s Overwolf launch",
+      "text": "vs 5\u201310s Overwolf launch",
       "size": 26,
       "color": "#D97706",
       "align": "left",
@@ -2072,7 +2072,7 @@
       "src": "sol_25",
       "at": 180,
       "in": 0,
-      "duration": 410,
+      "duration": 315,
       "rect": [
         56,
         790,
@@ -2080,76 +2080,6 @@
         12
       ],
       "transform": {
-        "anchor_x": 806,
-        "anchor_y": 482,
-        "scale_x": [
-          {
-            "at": 320,
-            "value": 1.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 490,
-            "value": 2.0
-          }
-        ],
-        "scale_y": [
-          {
-            "at": 320,
-            "value": 1.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 490,
-            "value": 2.0
-          }
-        ],
-        "tx": [
-          {
-            "at": 320,
-            "value": 0.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 490,
-            "value": 154.0
-          }
-        ],
-        "ty": [
-          {
-            "at": 320,
-            "value": 0.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 490,
-            "value": 58.0
-          }
-        ],
         "opacity": [
           {
             "at": 0,
@@ -2168,12 +2098,12 @@
             "ease": "hold"
           },
           {
-            "at": 330,
+            "at": 291,
             "value": 1.0,
             "ease": "smooth"
           },
           {
-            "at": 395,
+            "at": 315,
             "value": 0.0
           }
         ]
@@ -2185,7 +2115,7 @@
       "src": "sol_27",
       "at": 180,
       "in": 0,
-      "duration": 410,
+      "duration": 315,
       "rect": [
         56,
         790,
@@ -2218,12 +2148,12 @@
             "ease": "hold"
           },
           {
-            "at": 325,
+            "at": 291,
             "value": 1.0,
             "ease": "smooth"
           },
           {
-            "at": 385,
+            "at": 315,
             "value": 0.0
           }
         ]
@@ -2278,7 +2208,7 @@
       "src": "txt_31",
       "at": 420,
       "in": 0,
-      "duration": 170,
+      "duration": 75,
       "rect": [
         56,
         816,
@@ -2286,76 +2216,6 @@
         36
       ],
       "transform": {
-        "anchor_x": 806,
-        "anchor_y": 482,
-        "scale_x": [
-          {
-            "at": 80,
-            "value": 1.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 250,
-            "value": 2.0
-          }
-        ],
-        "scale_y": [
-          {
-            "at": 80,
-            "value": 1.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 250,
-            "value": 2.0
-          }
-        ],
-        "tx": [
-          {
-            "at": 80,
-            "value": 0.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 250,
-            "value": 154.0
-          }
-        ],
-        "ty": [
-          {
-            "at": 80,
-            "value": 0.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 250,
-            "value": 58.0
-          }
-        ],
         "opacity": [
           {
             "at": 0,
@@ -2374,12 +2234,12 @@
             "ease": "hold"
           },
           {
-            "at": 95,
+            "at": 51,
             "value": 1.0,
             "ease": "smooth"
           },
           {
-            "at": 155,
+            "at": 75,
             "value": 0.0
           }
         ]
@@ -2990,7 +2850,7 @@
       "src": "sol_41",
       "at": 180,
       "in": 0,
-      "duration": 410,
+      "duration": 315,
       "rect": [
         980,
         790,
@@ -2998,76 +2858,6 @@
         12
       ],
       "transform": {
-        "anchor_x": 806,
-        "anchor_y": 482,
-        "scale_x": [
-          {
-            "at": 320,
-            "value": 1.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 490,
-            "value": 2.0
-          }
-        ],
-        "scale_y": [
-          {
-            "at": 320,
-            "value": 1.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 490,
-            "value": 2.0
-          }
-        ],
-        "tx": [
-          {
-            "at": 320,
-            "value": 0.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 490,
-            "value": 154.0
-          }
-        ],
-        "ty": [
-          {
-            "at": 320,
-            "value": 0.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 490,
-            "value": 58.0
-          }
-        ],
         "opacity": [
           {
             "at": 0,
@@ -3086,12 +2876,12 @@
             "ease": "hold"
           },
           {
-            "at": 330,
+            "at": 291,
             "value": 1.0,
             "ease": "smooth"
           },
           {
-            "at": 395,
+            "at": 315,
             "value": 0.0
           }
         ]
@@ -3103,7 +2893,7 @@
       "src": "sol_43",
       "at": 197,
       "in": 0,
-      "duration": 393,
+      "duration": 298,
       "rect": [
         980,
         790,
@@ -3137,12 +2927,12 @@
             "ease": "hold"
           },
           {
-            "at": 308,
+            "at": 274,
             "value": 1.0,
             "ease": "smooth"
           },
           {
-            "at": 368,
+            "at": 298,
             "value": 0.0
           }
         ]
@@ -3167,7 +2957,7 @@
       "src": "txt_45",
       "at": 199,
       "in": 0,
-      "duration": 391,
+      "duration": 296,
       "rect": [
         980,
         816,
@@ -3175,76 +2965,6 @@
         36
       ],
       "transform": {
-        "anchor_x": 806,
-        "anchor_y": 482,
-        "scale_x": [
-          {
-            "at": 301,
-            "value": 1.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 471,
-            "value": 2.0
-          }
-        ],
-        "scale_y": [
-          {
-            "at": 301,
-            "value": 1.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 471,
-            "value": 2.0
-          }
-        ],
-        "tx": [
-          {
-            "at": 301,
-            "value": 0.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 471,
-            "value": 154.0
-          }
-        ],
-        "ty": [
-          {
-            "at": 301,
-            "value": 0.0,
-            "ease": "bezier",
-            "bezier": [
-              0.38,
-              0.0,
-              0.22,
-              1.0
-            ]
-          },
-          {
-            "at": 471,
-            "value": 58.0
-          }
-        ],
         "opacity": [
           {
             "at": 0,
@@ -3263,12 +2983,12 @@
             "ease": "hold"
           },
           {
-            "at": 316,
+            "at": 272,
             "value": 1.0,
             "ease": "smooth"
           },
           {
-            "at": 376,
+            "at": 296,
             "value": 0.0
           }
         ]
@@ -6787,7 +6507,7 @@
       "rect": [
         1360,
         544,
-        24,
+        48,
         22
       ],
       "transform": {

@@ -467,13 +467,13 @@ def build() -> dict:
     )
     zoom_shard_tracks = [b.next_track() for _ in range(12)]
 
-    # CurseForge progress bar & status text underneath (glides down & fades during push-in)
+    # CurseForge progress bar & status text underneath — fades out cleanly BEFORE zoom starts at f500!
     b.solid(
-        b.next_track(), s2_at, 410, rect(cf_x, card_y + card_h + 26, card_w, 12), "#1D1D26", radius=6,
-        transform=cam_zoom_transform(s2_at, 410, fade_in=10, fade_out_start=510, fade_out_end=575),
+        b.next_track(), s2_at, 315, rect(cf_x, card_y + card_h + 26, card_w, 12), "#1D1D26", radius=6,
+        transform=fade_transform(315, fade_in=10, fade_out=24),
     )
     b.solid(
-        b.next_track(), s2_at, 410, rect(cf_x, card_y + card_h + 26, card_w, 12), BLOAT_ACCENT, radius=6,
+        b.next_track(), s2_at, 315, rect(cf_x, card_y + card_h + 26, card_w, 12), BLOAT_ACCENT, radius=6,
         transform={
             "anchor_x": cf_x,
             "anchor_y": card_y + card_h + 32,
@@ -484,8 +484,8 @@ def build() -> dict:
             "opacity": [
                 {"at": 0, "value": 0.0, "ease": "hold"},
                 {"at": 17, "value": 1.0, "ease": "hold"},
-                {"at": 325, "value": 1.0, "ease": "smooth"},
-                {"at": 385, "value": 0.0},
+                {"at": 291, "value": 1.0, "ease": "smooth"},
+                {"at": 315, "value": 0.0},
             ],
         },
     )
@@ -495,9 +495,9 @@ def build() -> dict:
         transform=fade_transform(223, fade_in=8, fade_out=6),
     )
     b.text(
-        b.next_track(), s2_at + 240, 170, "~4.5s  ·  LOADED WITH RIGHT-SIDE AD PANEL",
+        b.next_track(), s2_at + 240, 75, "~4.5s  ·  LOADED WITH RIGHT-SIDE AD PANEL",
         rect(cf_x, card_y + card_h + 52, card_w, 36), size=22, color=BLOAT_ACCENT, font="mono",
-        transform=cam_zoom_transform(s2_at + 240, 170, fade_in=6, fade_out_start=515, fade_out_end=575),
+        transform=fade_transform(75, fade_in=6, fade_out=24),
     )
 
     # --- RIGHT CARD: BLOODFORGE (glides naturally off the right edge as camera zooms into CurseForge!) ---
@@ -529,11 +529,11 @@ def build() -> dict:
         effects=[{"type": "frame", "rect": rect(bf_x + 12, card_y + 12, card_w - 24, card_h - 24), "radius": 10}],
     )
     b.solid(
-        b.next_track(), s2_at, 410, rect(bf_x, card_y + card_h + 26, card_w, 12), "#1D1D26", radius=6,
-        transform=cam_zoom_transform(s2_at, 410, fade_in=10, fade_out_start=510, fade_out_end=575),
+        b.next_track(), s2_at, 315, rect(bf_x, card_y + card_h + 26, card_w, 12), "#1D1D26", radius=6,
+        transform=fade_transform(315, fade_in=10, fade_out=24),
     )
     b.solid(
-        b.next_track(), s2_at + 17, 393, rect(bf_x, card_y + card_h + 26, card_w, 12), CRIMSON, radius=6,
+        b.next_track(), s2_at + 17, 298, rect(bf_x, card_y + card_h + 26, card_w, 12), CRIMSON, radius=6,
         transform={
             "anchor_x": bf_x,
             "anchor_y": card_y + card_h + 32,
@@ -543,16 +543,16 @@ def build() -> dict:
             ],
             "opacity": [
                 {"at": 0, "value": 1.0, "ease": "hold"},
-                {"at": 308, "value": 1.0, "ease": "smooth"},
-                {"at": 368, "value": 0.0},
+                {"at": 274, "value": 1.0, "ease": "smooth"},
+                {"at": 298, "value": 0.0},
             ],
         },
         effects=[{"type": "glow", "threshold": 0.3, "intensity": 1.5, "radius": 14, "tint": [1.0, 0.2, 0.2]}],
     )
     b.text(
-        b.next_track(), s2_at + 19, 391, "< 0.1s  ·  INSTANT NATIVE LAUNCH · ZERO ADS",
+        b.next_track(), s2_at + 19, 296, "< 0.1s  ·  INSTANT NATIVE LAUNCH · ZERO ADS",
         rect(bf_x, card_y + card_h + 52, card_w, 36), size=22, color=CRIMSON_BRIGHT, font="mono",
-        transform=cam_zoom_transform(s2_at + 19, 391, fade_in=6, fade_out_start=515, fade_out_end=575),
+        transform=fade_transform(296, fade_in=6, fade_out=24),
     )
 
     # --- DRAMATIC LOCK-ON CALLOUTS APPEARING AS ZOOM SETTLES (f615 -> f698) ---
@@ -725,8 +725,8 @@ def build() -> dict:
 
     metrics = [
         ("01 · BINARY SIZE", "~4.5 MB", "vs 350+ MB Electron install", "Single native executable", 30, 0.04),
-        ("02 · MEMORY FOOTPRINT", "~15 MB RAM", "vs 400+ MB CurseForge RAM", "Direct3D 12 · Zero Chromium", 90, 0.05),
-        ("03 · COLD START", "< 0.1s", "vs ~4.5s Overwolf launch", "Instant native GPU window", 150, 0.03),
+        ("02 · MEMORY FOOTPRINT", "~100 MB RAM", "vs 600 MB–1 GB RAM", "Native GPU · Zero Chromium", 90, 0.13),
+        ("03 · COLD START", "< 0.1s", "vs 5–10s Overwolf launch", "Instant native GPU window", 150, 0.03),
         ("04 · NETWORK & PRIVACY", "100% LOCAL", "CurseForge API + GitHub only", "Zero ads · Zero telemetry · Self-updating", 210, 0.12),
     ]
 
