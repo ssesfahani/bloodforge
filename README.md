@@ -1,8 +1,4 @@
-<p align="center">
-  <a href="https://github.com/ssesfahani/bloodforge/raw/main/assets/bloodforge-teaser.mp4">
-    <img src="assets/bloodforge-teaser.webp" alt="BloodForge Launch Teaser" width="820" />
-  </a>
-</p>
+https://github.com/user-attachments/assets/f0878da3-7928-4332-88ae-5a4755d418ce
 
 <h1 align="center">BloodForge</h1>
 
