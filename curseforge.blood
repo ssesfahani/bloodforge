@@ -627,16 +627,21 @@ pub fn load_cached_icon_rgba(url: str) -> Option<image.Image> needs { std.sys.En
 
 /// Fetches a CurseForge addon icon (or local flavor crest), decodes PNG/JPEG/WebP,
 /// resamples to 64x64 RGBA, and caches the raw RGBA on disk for <1ms repeat loads.
-pub fn fetch_icon_rgba(url: str) -> Option<image.Image> needs { std.sys.Env, std.sys.Fs, http.Client } {
+/// Takes `appdata` explicitly so it can run safely on a background worker thread without `std.sys.Env`.
+pub fn fetch_icon_rgba_in(url: str, appdata: str) -> Option<image.Image> needs { std.sys.Fs, http.Client } {
     if url.trim().is_empty() { return .None }
-    if load_cached_icon_rgba(url) is .Some(cached) {
-        return .Some(move cached)
+    let cache_dir = std.path.join(appdata, "icons")
+    let hash = murmur2_raw(std.bytes.of_str(url).view_of(), 1u32)
+    let rgba_file = std.path.join(cache_dir, "rgba_${hash}.raw")
+    let cached_px = std.sys.Fs.read(rgba_file) catch { std.sys.IoError { .. } => [] }
+    if cached_px.len() == 64u64 * 64u64 * 4u64 {
+        return .Some(image.Image { w: 64u32, h: 64u32, pixels: move cached_px })
     }
 
     let raw: Vec<u8> = []
     if url.starts_with("local:") {
         let name = url[6..url.len()].clone()
-        let p1 = std.path.join(std.path.join(appdata_dir(), "flavors"), name)
+        let p1 = std.path.join(std.path.join(appdata, "flavors"), name)
         raw = std.sys.Fs.read(p1) catch { std.sys.IoError { .. } => [] }
         if raw.is_empty() {
             let p2 = std.path.join(std.path.join("assets", "flavors"), name)
@@ -644,8 +649,6 @@ pub fn fetch_icon_rgba(url: str) -> Option<image.Image> needs { std.sys.Env, std
         }
         if raw.is_empty() { return .None }
     } else {
-        let cache_dir = icons_cache_dir()
-        let hash = murmur2_raw(std.bytes.of_str(url).view_of(), 1u32)
         let cache_file = std.path.join(cache_dir, "cf_${hash}.img")
         raw = std.sys.Fs.read(cache_file) catch { std.sys.IoError { .. } => [] }
         if raw.is_empty() {
@@ -667,9 +670,6 @@ pub fn fetch_icon_rgba(url: str) -> Option<image.Image> needs { std.sys.Env, std
 
     // Save raw 64x64 RGBA cache for instant repeat opens
     if resized.w == 64u32 && resized.h == 64u32 && resized.pixels.len() == 64u64 * 64u64 * 4u64 {
-        let cache_dir = icons_cache_dir()
-        let hash = murmur2_raw(std.bytes.of_str(url).view_of(), 1u32)
-        let rgba_file = std.path.join(cache_dir, "rgba_${hash}.raw")
         let _ = std.sys.Fs.make_dir_all(cache_dir) catch { std.sys.IoError { .. } => () }
         let _ = std.sys.Fs.write(rgba_file, resized.pixels.clone()) catch { std.sys.IoError { .. } => () }
     }

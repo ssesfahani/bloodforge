@@ -80,6 +80,12 @@ pub enum BgJob {
         mod_ids: Vec<u64>
         existing: Vec<InstalledAddon>
     },
+    CheckAppUpdate {
+        auto_install: bool
+    },
+    DownloadAppUpdate {
+        rel: AppRelease
+    },
 }
 
 pub enum BgEvent {
@@ -124,6 +130,14 @@ pub enum BgEvent {
     IconDecoded {
         url: str
         img: Option<image.Image>
+    },
+    AppUpdateChecked {
+        auto_install: bool
+        result: Result<Option<AppRelease>, str>
+    },
+    AppUpdateDownloaded {
+        tag: str
+        result: Result<(), str>
     },
 }
 
@@ -1456,11 +1470,21 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .UpdateAll => {
             s.updating_all = true
+            for i in 0..s.installed.len() {
+                if s.installed[i].status is .UpdateAvailable {
+                    s.installed[i].status = .Updating
+                }
+            }
             s.status_msg = "Updating all outdated addons..."
             s.status_is_err = false
             s.pending = .UpdateAll
         }
         .UpdateInstalled(mid) => {
+            for i in 0..s.installed.len() {
+                if s.installed[i].curse_mod_id == .Some(mid) {
+                    s.installed[i].status = .Updating
+                }
+            }
             s.status_msg = "Updating addon..."
             s.status_is_err = false
             s.pending = .UpdateInstalled { mod_id: mid }
@@ -1722,7 +1746,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
 // Background Worker (runs completely off the UI thread via Blood Channels)
 // ---------------------------------------------------------------------------
 
-priv fn run_bg_job(move job: BgJob) -> BgEvent needs { std.sys.Env, std.sys.Fs, http.Client } {
+priv fn run_bg_job(move job: BgJob, appdata: str, cur_exe: str, gh_token: str) -> BgEvent needs { std.sys.Fs, std.sys.Process, http.Client } {
     match move job {
         .CheckUpdates { seq, api_key, wow_root, flavor_key, flavor_name, flavor_type_id, addons_dir, channel, flavor_installed } => {
             if !flavor_installed {
@@ -1824,7 +1848,7 @@ priv fn run_bg_job(move job: BgJob) -> BgEvent needs { std.sys.Env, std.sys.Fs, 
             .DetailLoaded { mod_id, files: move files, cf_mod: move cf_mod_opt }
         }
         .FetchIcon { url } => {
-            let img = fetch_icon_rgba(url)
+            let img = fetch_icon_rgba_in(url, appdata)
             .IconDecoded { url, img: move img }
         }
         .ImportPack { api_key, flavor_key, flavor_type_id, addons_dir, channel, mod_ids, existing } => {
@@ -1911,6 +1935,91 @@ priv fn run_bg_job(move job: BgJob) -> BgEvent needs { std.sys.Env, std.sys.Fs, 
                 err: .None,
             }
         }
+        .CheckAppUpdate { auto_install } => {
+            let res = check_github_release(gh_token)
+            .AppUpdateChecked { auto_install, result: move res }
+        }
+        .DownloadAppUpdate { rel } => {
+            let tag = rel.tag.clone()
+            let res = download_and_relaunch(rel, cur_exe, appdata, gh_token)
+            .AppUpdateDownloaded { tag, result: move res }
+        }
+    }
+}
+
+priv fn enqueue_job(tx: std.sync.Channel<BgJob>, move job: BgJob) -> bool {
+    match tx.try_send(move job) {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+}
+
+priv fn bg_worker_main(rx: std.sync.Channel<BgJob>, tx: std.sync.Channel<BgEvent>, appdata: str, cur_exe: str, gh_token: str) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+{
+    provide { http.Client.Live } {
+        provide { http.Client.Redirects(http.RedirectConfig { max_redirects: 10u32 }) } {
+            loop {
+                let job = rx.recv() catch { std.sync.ChannelClosed {} => break }
+                let ev = run_bg_job(move job, appdata, cur_exe, gh_token)
+                let sent = match tx.send(move ev) {
+                    .Ok(_) => true
+                    .Err(_) => false
+                }
+                if !sent { break }
+            }
+        }
+    }
+    0u8
+}
+
+/// Preserves cached logos, download counts, CurseForge IDs, and unchanged addon statuses
+/// across local rescans so icons never flash back to textual monograms after an update.
+priv fn preserve_cached_metadata(prev: Vec<InstalledAddon>, mut next: Vec<InstalledAddon>, updated_mod_id: Option<u64>) {
+    for i in 0..next.len() {
+        let cur_mid = next[i].curse_mod_id
+        let cur_pf = to_ascii_lower(next[i].primary_folder)
+        let matched: Option<InstalledAddon> = .None
+        for p in prev {
+            if cur_mid.is_some() && p.curse_mod_id == cur_mid {
+                matched = .Some(p.clone())
+                break
+            }
+            if to_ascii_lower(p.primary_folder) == cur_pf {
+                matched = .Some(p.clone())
+                break
+            }
+        }
+        let .Some(old) = matched else { continue }
+        if next[i].logo_url.is_none() && old.logo_url.is_some() {
+            next[i].logo_url = old.logo_url.clone()
+        }
+        if next[i].website_url.is_none() && old.website_url.is_some() {
+            next[i].website_url = old.website_url.clone()
+        }
+        if next[i].download_count == 0 && old.download_count > 0 {
+            next[i].download_count = old.download_count
+        }
+        if next[i].curse_mod_id.is_none() && old.curse_mod_id.is_some() {
+            next[i].curse_mod_id = old.curse_mod_id
+        }
+        if (next[i].author.is_empty() || next[i].author == "Unknown") && !old.author.is_empty() {
+            next[i].author = old.author.clone()
+        }
+        if next[i].notes.is_empty() && !old.notes.is_empty() {
+            next[i].notes = old.notes.clone()
+        }
+        let was_updated = updated_mod_id.is_some() && next[i].curse_mod_id == updated_mod_id
+        if was_updated {
+            next[i].status = .UpToDate
+            next[i].latest_version = .Some(next[i].installed_version.clone())
+        } else if !(old.status is .Updating) && !(old.status is .Error(_)) {
+            if next[i].latest_version.is_none() { next[i].latest_version = old.latest_version.clone() }
+            if next[i].latest_file_id.is_none() { next[i].latest_file_id = old.latest_file_id }
+            if next[i].latest_download_url.is_none() { next[i].latest_download_url = old.latest_download_url.clone() }
+            if next[i].latest_file_name.is_none() { next[i].latest_file_name = old.latest_file_name.clone() }
+            next[i].status = old.status.clone()
+        }
     }
 }
 
@@ -1932,8 +2041,20 @@ priv fn prewarm_cached_icons(mut s: AppState, mut sh: ui.Window) needs { std.sys
     s.pending_icons = move remaining
 }
 
-priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, http.Client, ui.WindowHost } {
+priv fn process_effects(
+    mut s: AppState,
+    mut sh: ui.Window,
+    job_tx: std.sync.Channel<BgJob>,
+    ev_rx: std.sync.Channel<BgEvent>,
+) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
     let changed = false
+
+    // Drain any completed background worker events first (non-blocking)
+    loop {
+        let got = ev_rx.try_recv() catch { _ => break }
+        apply_bg_event(mut s, mut sh, move got)
+        changed = true
+    }
 
     // Persist config toggles immediately when changed
     if s.pending_config_save {
@@ -2015,7 +2136,7 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
             if s.active_flavor_idx >= s.flavors.len() { s.active_flavor_idx = 0 }
             if active_flavor(s) is .Some(fl) {
                 s.check_seq += 1
-                let ev = run_bg_job(.CheckUpdates {
+                let _ = enqueue_job(job_tx, .CheckUpdates {
                     seq: s.check_seq,
                     api_key: s.config.api_key.clone(),
                     wow_root: s.config.wow_root.clone(),
@@ -2026,7 +2147,6 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
                     channel: s.config.release_channel,
                     flavor_installed: fl.installed,
                 })
-                apply_bg_event(mut s, mut sh, move ev)
             } else {
                 s.checking_updates = false
             }
@@ -2034,7 +2154,7 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
         }
         .BrowseSearch => {
             let fid = match active_flavor(s) { .Some(f) => f.cf_version_type_id, .None => 517 }
-            let ev = run_bg_job(.BrowseSearch {
+            let _ = enqueue_job(job_tx, .BrowseSearch {
                 api_key: s.config.api_key.clone(),
                 flavor_type_id: fid,
                 query: s.search_text.clone(),
@@ -2042,13 +2162,12 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
                 sort: s.browse_sort,
                 page: s.browse_page,
             })
-            apply_bg_event(mut s, mut sh, move ev)
             changed = true
         }
         .InstallMod { cf_mod, specific_file } => {
             if active_flavor(s) is .Some(fl) {
                 let prev = match is_mod_installed(s, cf_mod.id) { .Some(ia) => ia.folders, .None => [] }
-                let ev = run_bg_job(.InstallMod {
+                let _ = enqueue_job(job_tx, .InstallMod {
                     api_key: s.config.api_key.clone(),
                     flavor_key: fl.key,
                     flavor_name: fl.name,
@@ -2059,14 +2178,13 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
                     specific_file: move specific_file,
                     prev_folders: move prev,
                 })
-                apply_bg_event(mut s, mut sh, move ev)
             }
             changed = true
         }
         .UpdateInstalled { mod_id } => {
             if active_flavor(s) is .Some(fl) {
                 let prev = match is_mod_installed(s, mod_id) { .Some(ia) => ia.folders, .None => [] }
-                let ev = run_bg_job(.UpdateInstalled {
+                let _ = enqueue_job(job_tx, .UpdateInstalled {
                     api_key: s.config.api_key.clone(),
                     flavor_key: fl.key,
                     flavor_type_id: fl.cf_version_type_id,
@@ -2075,7 +2193,6 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
                     mod_id,
                     prev_folders: move prev,
                 })
-                apply_bg_event(mut s, mut sh, move ev)
             }
             changed = true
         }
@@ -2083,9 +2200,9 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
             if active_flavor(s) is .Some(fl) {
                 let to_upd: Vec<InstalledAddon> = []
                 for a in s.installed {
-                    if a.status is .UpdateAvailable { to_upd.push(a.clone()) }
+                    if (a.status is .UpdateAvailable) || (a.status is .Updating) { to_upd.push(a.clone()) }
                 }
-                let ev = run_bg_job(.UpdateAll {
+                let _ = enqueue_job(job_tx, .UpdateAll {
                     api_key: s.config.api_key.clone(),
                     flavor_key: fl.key,
                     flavor_type_id: fl.cf_version_type_id,
@@ -2093,7 +2210,6 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
                     channel: s.config.release_channel,
                     to_update: move to_upd,
                 })
-                apply_bg_event(mut s, mut sh, move ev)
             } else {
                 s.updating_all = false
             }
@@ -2101,53 +2217,22 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
         }
         .LoadDetailFiles { mod_id } => {
             let fid = match active_flavor(s) { .Some(f) => f.cf_version_type_id, .None => 517 }
-            let ev = run_bg_job(.LoadDetailFiles {
+            let _ = enqueue_job(job_tx, .LoadDetailFiles {
                 api_key: s.config.api_key.clone(),
                 flavor_type_id: fid,
                 mod_id,
             })
-            apply_bg_event(mut s, mut sh, move ev)
             changed = true
         }
         .CheckAppUpdate => {
-            s.app_update_checking = false
-            match check_github_release() {
-                .Ok(.Some(rel)) => {
-                    let tag = rel.tag.clone()
-                    s.app_update_note = "Update available: $tag (installed: v$APP_VERSION)"
-                    s.status_msg = "BloodForge $tag is available! Click Download & Relaunch."
-                    s.status_is_err = false
-                    s.app_update = .Some(move rel)
-                }
-                .Ok(.None) => {
-                    s.app_update = .None
-                    s.app_update_note = "BloodForge v$APP_VERSION is up to date."
-                    s.status_msg = "BloodForge v$APP_VERSION is up to date."
-                    s.status_is_err = false
-                }
-                .Err(err) => {
-                    s.app_update_note = err.clone()
-                    s.status_msg = err
-                    s.status_is_err = true
-                }
-            }
+            let _ = enqueue_job(job_tx, .CheckAppUpdate { auto_install: false })
             changed = true
         }
         .DownloadAppUpdate => {
-            s.app_update_downloading = false
             if s.app_update is .Some(rel) {
-                match download_and_relaunch(rel.clone()) {
-                    .Ok(_) => {
-                        s.status_msg = "Update downloaded! Relaunching BloodForge..."
-                        s.status_is_err = false
-                        s.should_quit_for_update = true
-                    }
-                    .Err(err) => {
-                        s.app_update_note = err.clone()
-                        s.status_msg = err
-                        s.status_is_err = true
-                    }
-                }
+                let _ = enqueue_job(job_tx, .DownloadAppUpdate { rel: rel.clone() })
+            } else {
+                s.app_update_downloading = false
             }
             changed = true
         }
@@ -2238,7 +2323,7 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
                     s.status_msg = "${fl.name} is not installed locally — select an installed WoW flavor first."
                     s.status_is_err = true
                 } else {
-                    let ev = run_bg_job(.ImportPack {
+                    let _ = enqueue_job(job_tx, .ImportPack {
                         api_key: s.config.api_key.clone(),
                         flavor_key: fl.key,
                         flavor_type_id: fl.cf_version_type_id,
@@ -2247,7 +2332,6 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
                         mod_ids: move mod_ids,
                         existing: s.installed.clone(),
                     })
-                    apply_bg_event(mut s, mut sh, move ev)
                 }
             } else {
                 s.pack_importing = false
@@ -2258,43 +2342,20 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
 
     if s.pending_auto_app_update && (s.pending is .None) {
         s.pending_auto_app_update = false
-        match check_github_release() {
-            .Ok(.Some(rel)) => {
-                let tag = rel.tag.clone()
-                s.app_update = .Some(rel.clone())
-                s.app_update_note = "Auto-updating to $tag..."
-                match download_and_relaunch(rel) {
-                    .Ok(_) => {
-                        s.status_msg = "Updating BloodForge to $tag and relaunching..."
-                        s.status_is_err = false
-                        s.should_quit_for_update = true
-                    }
-                    .Err(err) => {
-                        s.app_update_note = "Update $tag available (auto-update failed: $err)"
-                        s.status_msg = err
-                        s.status_is_err = true
-                    }
-                }
-            }
-            .Ok(.None) => {
-                s.app_update_note = "BloodForge v$APP_VERSION is up to date."
-            }
-            .Err(err) => {
-                s.app_update_note = err
-            }
-        }
+        let _ = enqueue_job(job_tx, .CheckAppUpdate { auto_install: true })
         changed = true
     }
 
-    // Load up to 6 uncached icons per tick (already-cached RGBA icons were prewarmed before Frame 1!)
-    let uploaded: u64 = 0
-    while !s.pending_icons.is_empty() && uploaded < 6 {
+    // Dispatch uncached icons to background worker thread (never blocks UI!)
+    let sent_icons: u64 = 0
+    while !s.pending_icons.is_empty() && sent_icons < 8 {
         let url = s.pending_icons.pop() catch { NotFound { .. } => break }
         if s.icons.contains(url) || s.failed_icons.contains(url) { continue }
-        let ev = run_bg_job(.FetchIcon { url: move url })
-        apply_bg_event(mut s, mut sh, move ev)
-        changed = true
-        uploaded += 1
+        if !enqueue_job(job_tx, .FetchIcon { url: url.clone() }) {
+            s.pending_icons.push(move url)
+            break
+        }
+        sent_icons += 1
     }
 
     changed
@@ -2368,13 +2429,15 @@ priv fn apply_bg_event(mut s: AppState, mut sh: ui.Window, move ev: BgEvent) nee
             }
         }
         .InstallDone { flavor_key, mod_id, mod_name, version, folders, rescanned, err, recheck } => {
-            let _ = mod_id
             match err {
                 .None => {
-                    s.flavor_cache.insert(flavor_key.clone(), rescanned.clone())
+                    let merged = move rescanned
+                    let prev_list = s.flavor_cache.lookup(flavor_key) ?? s.installed.clone()
+                    preserve_cached_metadata(prev_list, mut merged, .Some(mod_id))
+                    s.flavor_cache.insert(flavor_key.clone(), merged.clone())
                     save_disk_addon_cache(s.flavor_cache)
                     if active_flavor(s) is .Some(cur) && cur.key == flavor_key {
-                        s.installed = move rescanned
+                        s.installed = move merged
                         queue_all_visible_icons(mut s)
                         prewarm_cached_icons(mut s, mut sh)
                     }
@@ -2383,6 +2446,11 @@ priv fn apply_bg_event(mut s: AppState, mut sh: ui.Window, move ev: BgEvent) nee
                     if recheck { s.pending = .CheckUpdates }
                 }
                 .Some(e) => {
+                    for i in 0..s.installed.len() {
+                        if s.installed[i].curse_mod_id == .Some(mod_id) && (s.installed[i].status is .Updating) {
+                            s.installed[i].status = .UpdateAvailable
+                        }
+                    }
                     s.status_msg = e
                     s.status_is_err = true
                 }
@@ -2390,10 +2458,13 @@ priv fn apply_bg_event(mut s: AppState, mut sh: ui.Window, move ev: BgEvent) nee
         }
         .UpdateAllDone { flavor_key, ok_count, fail_count, rescanned } => {
             s.updating_all = false
-            s.flavor_cache.insert(flavor_key.clone(), rescanned.clone())
+            let merged = move rescanned
+            let prev_list = s.flavor_cache.lookup(flavor_key) ?? s.installed.clone()
+            preserve_cached_metadata(prev_list, mut merged, .None)
+            s.flavor_cache.insert(flavor_key.clone(), merged.clone())
             save_disk_addon_cache(s.flavor_cache)
             if active_flavor(s) is .Some(cur) && cur.key == flavor_key {
-                s.installed = move rescanned
+                s.installed = move merged
                 queue_all_visible_icons(mut s)
                 prewarm_cached_icons(mut s, mut sh)
             }
@@ -2409,10 +2480,13 @@ priv fn apply_bg_event(mut s: AppState, mut sh: ui.Window, move ev: BgEvent) nee
                     s.status_is_err = true
                 }
                 .None => {
-                    s.flavor_cache.insert(flavor_key.clone(), rescanned.clone())
+                    let merged = move rescanned
+                    let prev_list = s.flavor_cache.lookup(flavor_key) ?? s.installed.clone()
+                    preserve_cached_metadata(prev_list, mut merged, .None)
+                    s.flavor_cache.insert(flavor_key.clone(), merged.clone())
                     save_disk_addon_cache(s.flavor_cache)
                     if active_flavor(s) is .Some(cur) && cur.key == flavor_key {
-                        s.installed = move rescanned
+                        s.installed = move merged
                         queue_all_visible_icons(mut s)
                         prewarm_cached_icons(mut s, mut sh)
                     }
@@ -2459,6 +2533,56 @@ priv fn apply_bg_event(mut s: AppState, mut sh: ui.Window, move ev: BgEvent) nee
                 }
             }
         }
+        .AppUpdateChecked { auto_install, result } => {
+            s.app_update_checking = false
+            match move result {
+                .Ok(.Some(rel)) => {
+                    let tag = rel.tag.clone()
+                    s.app_update = .Some(move rel)
+                    if auto_install {
+                        s.app_update_downloading = true
+                        s.app_update_note = "Auto-updating to $tag..."
+                        s.status_msg = "Downloading BloodForge $tag..."
+                        s.status_is_err = false
+                        s.pending = .DownloadAppUpdate
+                    } else {
+                        s.app_update_note = "Update available: $tag (installed: v$APP_VERSION)"
+                        s.status_msg = "BloodForge $tag is available! Click Download & Relaunch."
+                        s.status_is_err = false
+                    }
+                }
+                .Ok(.None) => {
+                    s.app_update = .None
+                    s.app_update_note = "BloodForge v$APP_VERSION is up to date."
+                    if !auto_install {
+                        s.status_msg = "BloodForge v$APP_VERSION is up to date."
+                        s.status_is_err = false
+                    }
+                }
+                .Err(err) => {
+                    s.app_update_note = err.clone()
+                    if !auto_install {
+                        s.status_msg = err
+                        s.status_is_err = true
+                    }
+                }
+            }
+        }
+        .AppUpdateDownloaded { tag, result } => {
+            s.app_update_downloading = false
+            match move result {
+                .Ok(_) => {
+                    s.status_msg = "Updated to $tag! Relaunching BloodForge..."
+                    s.status_is_err = false
+                    s.should_quit_for_update = true
+                }
+                .Err(err) => {
+                    s.app_update_note = "Update $tag failed: $err"
+                    s.status_msg = err
+                    s.status_is_err = true
+                }
+            }
+        }
     }
 }
 
@@ -2471,16 +2595,47 @@ priv fn exact_content_h<M>(w: ui.Scene<M>, id: ui.Id, fallback: f32) -> f32 {
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, http.Client.Host } {
-        provide { http.Client.Redirects(http.RedirectConfig { max_redirects: 10u32 }) } {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.FsSys,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.Dns.Live,
+        std.os.Libc,
+        ui.WindowHost,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        provide { http.DnsLookup } {
             run_app()
         }
     }
 }
 
-priv fn run_app() -> u8 needs { ui.WindowHost, http.Client, std.sys.Env, std.sys.Fs, std.sys.Process } {
-        let sh = ui.Window.open(1280.0, 820.0, "BloodForge — World of Warcraft Addon Manager", .Dark, .Standard {})
-        if !sh.is_open() { return 2u8 }
+priv fn run_app() -> u8
+    needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+{
+    let sh = ui.Window.open(1280.0, 820.0, "BloodForge — World of Warcraft Addon Manager", .Dark, .Standard {})
+    if !sh.is_open() { return 2u8 }
+
+    let job_ch: std.sync.Channel<BgJob> = std.sync.Channel.new<BgJob>(128u64)
+    let ev_ch: std.sync.Channel<BgEvent> = std.sync.Channel.new<BgEvent>(256u64)
+    let bg_appdata = appdata_dir()
+    let raw_arg0 = std.sys.Env.arg(0u64) ?? ""
+    let bg_cur_exe = if raw_arg0.trim().is_empty() { "" } else {
+        std.sys.Fs.resolve(raw_arg0) catch { std.sys.IoError { .. } => raw_arg0.clone() }
+    }
+    let bg_gh_token = (std.sys.Env.var("GITHUB_TOKEN") ?? (std.sys.Env.var("GH_TOKEN") ?? "")).trim()
+
+    scope {
+        let bg = fork {
+            bg_worker_main(job_ch, ev_ch, bg_appdata, bg_cur_exe, bg_gh_token)
+        }
 
         let app = init_state()
         // Pre-upload all cached 64x64 RGBA icons (<2ms total) BEFORE presenting Frame 1!
@@ -2597,7 +2752,7 @@ priv fn run_app() -> u8 needs { ui.WindowHost, http.Client, std.sys.Env, std.sys
                 }
             }
 
-            let did_work = process_effects(mut app, mut sh)
+            let did_work = process_effects(mut app, mut sh, job_ch, ev_ch)
             if app.should_quit_for_update { break }
 
             // Sync exact scroll offsets, viewport heights, and laid-out content heights for live scrollbars
@@ -2654,6 +2809,12 @@ priv fn run_app() -> u8 needs { ui.WindowHost, http.Client, std.sys.Env, std.sys
             let _ = sh.set_cursor(cur)
         }
 
+        job_ch.close()
+        ev_ch.close()
+        let _ = std.tasks.Task.join<u8, std.tasks.NoError>(move bg)
         sh.close()
-        0u8
+    }
+    let _ = std.sync.Channel.into_vec<BgJob>(move job_ch)
+    let _ = std.sync.Channel.into_vec<BgEvent>(move ev_ch)
+    0u8
 }
