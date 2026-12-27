@@ -1,4 +1,6 @@
-https://github.com/user-attachments/assets/72536f2e-a003-498e-9334-b5f2656a34f0
+<p align="center">
+  <img src="assets/bloodforge-logo.png" alt="BloodForge Logo" width="180" />
+</p>
 
 <h1 align="center">BloodForge</h1>
 
@@ -6,6 +8,8 @@ https://github.com/user-attachments/assets/72536f2e-a003-498e-9334-b5f2656a34f0
   <strong>The fast, ad-free World of Warcraft addon manager.</strong><br />
   No Electron. No Overwolf. No subscriptions. Just your addons.
 </p>
+
+https://github.com/user-attachments/assets/72536f2e-a003-498e-9334-b5f2656a34f0
 
 ---
 
