@@ -7,3 +7,5 @@
 *.o
 *.obj
 /bloodforge
+.DS_Store
+video/

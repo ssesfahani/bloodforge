@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="assets/bloodforge-logo.png" alt="BloodForge Logo" width="180" />
+  <a href="https://github.com/ssesfahani/bloodforge/raw/main/assets/bloodforge-teaser.mp4">
+    <img src="assets/bloodforge-teaser.webp" alt="BloodForge Launch Teaser" width="820" />
+  </a>
+  <br />
+  <sub><a href="https://github.com/ssesfahani/bloodforge/raw/main/assets/bloodforge-teaser.mp4">Watch full 1080p60 video with sound (MP4)</a></sub>
 </p>
 
 <h1 align="center">BloodForge</h1>
