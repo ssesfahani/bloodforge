@@ -15,12 +15,12 @@
 
 ## Why BloodForge?
 
-Your WoW addon manager shouldn't feel like a second web browser running in the background. BloodForge is a lightweight native Windows app built from scratch to do one thing well: keep your addons up to date and get out of your way.
+Your WoW addon manager shouldn't feel like a second web browser running in the background. BloodForge is a lightweight native Windows & macOS app built from scratch to do one thing well: keep your addons up to date and get out of your way.
 
 | | **BloodForge** | **CurseForge** |
 | :--- | :--- | :--- |
 | **Cold Start** | **< 0.1 seconds** (instant) | 5–10 seconds |
-| **Memory Usage** | **~15 MB RAM** | 400+ MB RAM |
+| **Memory Usage** | **~100 MB RAM** | 600 MB–1 GB RAM |
 | **App Size** | **~4.5 MB** (single file) | 350+ MB install |
 | **Ads & Banners** | **Zero** | Video ads & sponsored sidebar |
 | **Price** | **Free forever** | Subscription to hide ads |
@@ -40,7 +40,7 @@ Your WoW addon manager shouldn't feel like a second web browser running in the b
 
 ## Getting Started
 
-1. Download the latest **`bloodforge.exe`** from [Releases](https://github.com/ssesfahani/bloodforge/releases) and run it — no installer needed.
+1. Download the latest **`bloodforge.exe`** (Windows) or **`bloodforge-macos-arm64`** (macOS Apple Silicon) from [Releases](https://github.com/ssesfahani/bloodforge/releases) and run it — no installer needed.
 2. Get a free personal CurseForge API key (takes ~30 seconds):
    - Visit the [CurseForge Developer Console](https://console.curseforge.com/#/api-keys) and sign in.
    - Create a free API key and copy it.
@@ -48,12 +48,22 @@ Your WoW addon manager shouldn't feel like a second web browser running in the b
 
 Your WoW installations and addons will appear immediately.
 
+> [!NOTE]
+> **SmartScreen / Gatekeeper warning:** Because BloodForge is a free, open-source app and isn't code-signed yet:
+> - **Windows:** Click **More info → Run anyway** if Windows shows *"Windows protected your PC"*.
+> - **macOS:** Make it executable and remove the quarantine flag: `chmod +x bloodforge-macos-arm64 && xattr -d com.apple.quarantine bloodforge-macos-arm64`
+>
+> You can verify your download against `SHA256SUMS.txt` on the [Releases](https://github.com/ssesfahani/bloodforge/releases) page:
+> ```powershell
+> Get-FileHash .\bloodforge.exe -Algorithm SHA256
+> ```
+
 ---
 
 <details>
 <summary><strong>For Developers: Building from Source</strong></summary>
 
-BloodForge is written in [Blood](https://github.com/anomalyco/blood) (`v0.0.24`) using native Win32, Direct3D 12, and DirectWrite.
+BloodForge is written in [Blood](https://github.com/anomalyco/blood) (`v0.0.24`) using native Win32/Direct3D 12 on Windows and AppKit/Metal on macOS.
 
 ```powershell
 blood check --all-errors

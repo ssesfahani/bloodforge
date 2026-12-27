@@ -1,5 +1,8 @@
 namespace bloodforge
 
+const STARTUP_REFRESH_DELAY_MS: u64 = 1_000u64
+const AUTO_UPDATE_INTERVAL_MS: u64 = 3_600_000u64
+
 @derive(Copy, Eq, Show)
 pub enum NavTab {
     MyAddons,
@@ -82,6 +85,7 @@ pub enum BgJob {
     },
     CheckAppUpdate {
         auto_install: bool
+        silent: bool
     },
     DownloadAppUpdate {
         rel: AppRelease
@@ -137,6 +141,7 @@ pub enum BgEvent {
     },
     AppUpdateChecked {
         auto_install: bool
+        silent: bool
         result: Result<Option<AppRelease>, str>
     },
     AppUpdateDownloaded {
@@ -160,7 +165,6 @@ pub enum PendingWork {
     CheckAppUpdate,
     DownloadAppUpdate,
     CopyPackCode,
-    SavePackFile,
     PastePackFromClipboard,
     ImportPack { mod_ids: Vec<u64> },
 }
@@ -224,7 +228,6 @@ pub enum Msg {
     TogglePackPanel,
     ClosePackPanel,
     CopyPackCode,
-    SavePackFile,
     SetPackImportText(str),
     PastePackFromClipboard,
     PreviewPackCode,
@@ -319,6 +322,7 @@ pub struct AppState {
     pub settings_scroll_y: f32
     pub settings_view_h: f32
     pub settings_content_h: f32
+    pub center_w: f32
 }
 
 pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
@@ -404,6 +408,7 @@ pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
         settings_scroll_y: 0.0,
         settings_view_h: 620.0,
         settings_content_h: 0.0,
+        center_w: 1053.0,
     }
     queue_all_visible_icons(mut state)
     state
@@ -626,14 +631,13 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
                         }
                     }
                 }
-                if s.detail.is_none() && s.pack_panel_open {
-                    v.rect("sep2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(c_border()) }) })
-                    draw_pack_panel(mut v, s)
-                }
             }
             if !s.status_msg.is_empty() {
                 draw_status_bar(mut v, s)
             }
+        }
+        if s.detail.is_none() && s.pack_panel_open {
+            draw_pack_panel(mut v, s)
         }
         if s.detail is .Some(d) && d.screenshot_modal_open {
             draw_screenshot_modal(mut v, s, d)
@@ -853,13 +857,23 @@ priv fn draw_my_addons(mut v: ui.View<Msg>, s: AppState) {
             filter_chip(mut v, "f_loc", "Local", s.installed_filter == .Local, .SetInstalledFilter(.Local))
         }
 
+        let show_dl = s.center_w >= 960.0
+        let show_auth = s.center_w >= 840.0
+        let show_ver = s.center_w >= 680.0
+
         v.row("tbl_hdr", ui.Box { w: .Fill, pad: ui.Insets { left: 14.0, top: 4.0, right: 30.0, bottom: 4.0 }, gap: 12.0, align: .Center }) { mut v =>
             v.text("h_addon", "ADDON", col_hdr)
             v.space()
-            v.col("h_auth", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => v.text("t", "AUTHOR", col_hdr) }
-            v.col("h_dl", ui.Box { w: .Fixed { pt: 90.0 } }) { mut v => v.text("t", "DOWNLOADS", col_hdr) }
+            if show_auth {
+                v.col("h_auth", ui.Box { w: .Fixed { pt: 130.0 } }) { mut v => v.text("t", "AUTHOR", col_hdr) }
+            }
+            if show_dl {
+                v.col("h_dl", ui.Box { w: .Fixed { pt: 90.0 } }) { mut v => v.text("t", "DOWNLOADS", col_hdr) }
+            }
             v.col("h_stat", ui.Box { w: .Fixed { pt: 108.0 } }) { mut v => v.text("t", "STATUS", col_hdr) }
-            v.col("h_ver", ui.Box { w: .Fixed { pt: 155.0 } }) { mut v => v.text("t", "VERSION", col_hdr) }
+            if show_ver {
+                v.col("h_ver", ui.Box { w: .Fixed { pt: 155.0 } }) { mut v => v.text("t", "VERSION", col_hdr) }
+            }
             v.col("h_act", ui.Box { w: .Fixed { pt: 145.0 } }) { mut v => v.text("t", "ACTIONS", col_hdr) }
         }
 
@@ -945,6 +959,9 @@ priv fn draw_installed_row(mut v: ui.View<Msg>, s: AppState, idx: u64) {
 
     let dl_lbl = if a.download_count > 0 { format_downloads(a.download_count) } else { "—" }
     let clip_st = v.style(ui.Style { clip_children: true })
+    let show_dl = s.center_w >= 960.0
+    let show_auth = s.center_w >= 840.0
+    let show_ver = s.center_w >= 680.0
 
     v.row_ix(idx, ui.Box { w: .Fill, gap: 12.0, align: .Center, style: row_st }) { mut v =>
         v.row("click_area", ui.Box { w: .Fill, gap: 12.0, align: .Center, style: clip_st }) { mut v =>
@@ -955,11 +972,15 @@ priv fn draw_installed_row(mut v: ui.View<Msg>, s: AppState, idx: u64) {
                 v.text("meta", folder_lbl, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_muted()) }))
             }
         }
-        v.col("auth", ui.Box { w: .Fixed { pt: 130.0 }, style: clip_st }) { mut v =>
-            v.text("at", a.author, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+        if show_auth {
+            v.col("auth", ui.Box { w: .Fixed { pt: 130.0 }, style: clip_st }) { mut v =>
+                v.text("at", a.author, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+            }
         }
-        v.col("dl", ui.Box { w: .Fixed { pt: 90.0 }, style: clip_st }) { mut v =>
-            v.text("dt", dl_lbl, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+        if show_dl {
+            v.col("dl", ui.Box { w: .Fixed { pt: 90.0 }, style: clip_st }) { mut v =>
+                v.text("dt", dl_lbl, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) }))
+            }
         }
         v.row("stat", ui.Box { w: .Fixed { pt: 108.0 }, align: .Center }) { mut v =>
             match a.status {
@@ -976,11 +997,13 @@ priv fn draw_installed_row(mut v: ui.View<Msg>, s: AppState, idx: u64) {
                 .Error(_) => ui.kit.badge(mut v, "b", "Error", .Danger, .Dark)
             }
         }
-        v.col("ver", ui.Box { w: .Fixed { pt: 155.0 }, style: clip_st }) { mut v =>
-            v.text("vt", ver_lbl, v.style(ui.Style {
-                font: ui.Font.sized(11.5, ui.FACE_REGULAR)
-                color: .Some(if a.status is .UpdateAvailable { c_amber() } else { c_muted() })
-            }))
+        if show_ver {
+            v.col("ver", ui.Box { w: .Fixed { pt: 155.0 }, style: clip_st }) { mut v =>
+                v.text("vt", ver_lbl, v.style(ui.Style {
+                    font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                    color: .Some(if a.status is .UpdateAvailable { c_amber() } else { c_muted() })
+                }))
+            }
         }
         v.row("acts", ui.Box { w: .Fixed { pt: 145.0 }, gap: 6.0, align: .Center }) { mut v =>
             ui.kit.button(mut v, "vers", "Versions", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .OpenDetailInstalled(idx))
@@ -1163,8 +1186,8 @@ priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
             setting_switch_row(
                 mut v,
                 "sw_autoupd",
-                "Auto-update all addons on launch",
-                "Check CurseForge and automatically update all outdated addons when BloodForge opens.",
+                "Auto-update all addons",
+                "Check CurseForge on launch and every hour, and automatically update all outdated addons.",
                 s.config.auto_update_all,
                 .ToggleAutoUpdateAll,
             )
@@ -1172,8 +1195,8 @@ priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
             setting_switch_row(
                 mut v,
                 "sw_autoapp",
-                "Auto-update BloodForge on launch",
-                "Automatically check GitHub Releases and download & relaunch when a newer BloodForge version is available.",
+                "Auto-update BloodForge",
+                "Check GitHub Releases on launch and every hour, and automatically download & relaunch when a newer version is available.",
                 s.config.auto_update_app,
                 .ToggleAutoUpdateApp,
             )
@@ -1494,75 +1517,92 @@ priv fn draw_screenshot_modal(mut v: ui.View<Msg>, s: AppState, d: DetailView) {
         pad: ui.Insets.all(16.0)
     })
     let body_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c_muted()) })
+    let nav_btn_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(c_bg_card())
+        hover_bg: .Some(c_bg_alt())
+        border_w: 1.0
+        border: .Some(c_border())
+        color: .Some(c_text())
+        radius: 22.0
+        pad: ui.Insets.xy(15.0, 10.0)
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+    })
 
     v.stack("ss_modal", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
         // Click outside panel closes modal
         v.rect("ss_backdrop", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(.CloseScreenshotModal)
 
-        v.col("ss_m_center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(28.0) }) { mut v =>
-            v.col("ss_m_panel", ui.Box { w: .Fixed { pt: 1120.0 }, h: .Hug, gap: 12.0, style: panel_st }) { mut v =>
-                v.describe_dialog()
-                v.key(.Escape, ui.Mods {}, .CloseScreenshotModal)
+        v.col("ss_m_center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+            v.row("ss_m_row", ui.Box { w: .Hug, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
                 if total_ss > 1 {
-                    v.key(.Left, ui.Mods {}, .PrevScreenshot)
-                    v.key(.Right, ui.Mods {}, .NextScreenshot)
+                    v.button_styled("m_prev", "←", nav_btn_st, .PrevScreenshot)
                 }
 
-                // Modal header
-                v.row("ss_m_hdr", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                    v.text("m_title", ss_title, v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
-                    v.text("m_cnt", "(${sel + 1} / $total_ss)", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_faint()) }))
-                    v.space()
+                v.col("ss_m_panel", ui.Box { w: .Fixed { pt: 1020.0 }, h: .Hug, gap: 12.0, style: panel_st }) { mut v =>
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, .CloseScreenshotModal)
                     if total_ss > 1 {
-                        ui.kit.button(mut v, "m_prev", "← Prev", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .PrevScreenshot)
-                        ui.kit.button(mut v, "m_next", "Next →", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .NextScreenshot)
+                        v.key(.Left, ui.Mods {}, .PrevScreenshot)
+                        v.key(.Right, ui.Mods {}, .NextScreenshot)
                     }
-                    ui.kit.button(mut v, "m_ext", "Open in Browser ↗", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .OpenExternalUrl(ss.url.clone()))
-                    ui.kit.button(mut v, "m_close", "Close", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .CloseScreenshotModal)
+
+                    // Modal header
+                    v.row("ss_m_hdr", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                        v.text("m_title", ss_title, v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
+                        v.text("m_cnt", "(${sel + 1} / $total_ss)", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_faint()) }))
+                        v.space()
+                        ui.kit.button(mut v, "m_close", "X", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .CloseScreenshotModal)
+                    }
+
+                    // Large centered image stage
+                    let stage_st = v.style(ui.Style {
+                        bg: .Some(c_bg_app())
+                        border_w: 1.0
+                        border: .Some(c_border())
+                        radius: 8.0
+                        pad: ui.Insets.all(10.0)
+                    })
+                    v.col("ss_m_stage", ui.Box { w: .Fill, min_h: 420.0, align: .Center, justify: .Center, style: stage_st }) { mut v =>
+                        if s.screenshot_tex.lookup(ss.url) is .Some(tex) {
+                            let max_w: f32 = 968.0
+                            let max_h: f32 = 600.0
+                            let dw: f32 = tex.w.to_f32()
+                            let dh: f32 = tex.h.to_f32()
+                            if dw > max_w {
+                                dh = dh * (max_w / dw)
+                                dw = max_w
+                            }
+                            if dh > max_h {
+                                dw = dw * (max_h / dh)
+                                dh = max_h
+                            }
+                            v.image("ss_m_img", ui.Size { w: dw, h: dh }, tex.id)
+                        } else if s.failed_screenshots.contains(ss.url) {
+                            v.text("ss_m_err", "Could not decode this screenshot image.", body_st)
+                        } else {
+                            v.row("ss_m_ld", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                ui.kit.spinner(mut v, "ss_m_sp", 20.0, c_orange())
+                                v.text("ss_m_lt", "Downloading screenshot...", body_st)
+                            }
+                        }
+                    }
+
+                    // Caption + keyboard hint
+                    v.row("ss_m_foot", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                        if !ss.description.trim().is_empty() {
+                            v.text("m_desc", ss.description, body_st)
+                        }
+                        v.space()
+                        let hint = if total_ss > 1 { "← / → to navigate · Esc to close" } else { "Esc to close" }
+                        v.text("m_hint", hint, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_faint()) }))
+                    }
                 }
 
-                // Large centered image stage
-                let stage_st = v.style(ui.Style {
-                    bg: .Some(c_bg_app())
-                    border_w: 1.0
-                    border: .Some(c_border())
-                    radius: 8.0
-                    pad: ui.Insets.all(10.0)
-                })
-                v.col("ss_m_stage", ui.Box { w: .Fill, min_h: 420.0, align: .Center, justify: .Center, style: stage_st }) { mut v =>
-                    if s.screenshot_tex.lookup(ss.url) is .Some(tex) {
-                        let max_w: f32 = 1068.0
-                        let max_h: f32 = 600.0
-                        let dw: f32 = tex.w.to_f32()
-                        let dh: f32 = tex.h.to_f32()
-                        if dw > max_w {
-                            dh = dh * (max_w / dw)
-                            dw = max_w
-                        }
-                        if dh > max_h {
-                            dw = dw * (max_h / dh)
-                            dh = max_h
-                        }
-                        v.image("ss_m_img", ui.Size { w: dw, h: dh }, tex.id)
-                    } else if s.failed_screenshots.contains(ss.url) {
-                        v.text("ss_m_err", "Could not decode this screenshot image.", body_st)
-                    } else {
-                        v.row("ss_m_ld", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                            ui.kit.spinner(mut v, "ss_m_sp", 20.0, c_orange())
-                            v.text("ss_m_lt", "Downloading screenshot...", body_st)
-                        }
-                    }
-                }
-
-                // Caption + keyboard hint
-                v.row("ss_m_foot", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                    if !ss.description.trim().is_empty() {
-                        v.text("m_desc", ss.description, body_st)
-                    }
-                    v.space()
-                    let hint = if total_ss > 1 { "← / → to navigate · Esc to close" } else { "Esc to close" }
-                    v.text("m_hint", hint, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_faint()) }))
+                if total_ss > 1 {
+                    v.button_styled("m_next", "→", nav_btn_st, .NextScreenshot)
                 }
             }
         }
@@ -1570,7 +1610,17 @@ priv fn draw_screenshot_modal(mut v: ui.View<Msg>, s: AppState, d: DetailView) {
 }
 
 priv fn draw_pack_panel(mut v: ui.View<Msg>, s: AppState) {
-    let pnl_st = v.style(ui.Style { bg: .Some(c_bg_sidebar()), pad: ui.Insets.all(16.0) })
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.48))
+    })
+    let pnl_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(c_bg_sidebar())
+        pad: ui.Insets.all(16.0)
+    })
     let card_st = v.style(ui.Style {
         bg: .Some(c_bg_card())
         border_w: 1.0
@@ -1598,8 +1648,17 @@ priv fn draw_pack_panel(mut v: ui.View<Msg>, s: AppState) {
     }
     let local_only_count = s.installed.len() - matched_count
 
-    v.col("pack_panel", ui.Box { w: .Fixed { pt: 360.0 }, h: .Fill, gap: 12.0, style: pnl_st }) { mut v =>
-        v.row("p_hdr", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+    v.stack("pack_drawer", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
+        v.rect("pack_backdrop", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.ClosePackPanel)
+
+        v.row("pack_align", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.space()
+            v.rect("pack_sep", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(c_border()) }) })
+            v.col("pack_panel", ui.Box { w: .Fixed { pt: 380.0 }, h: .Fill, gap: 12.0, style: pnl_st }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .ClosePackPanel)
+                v.row("p_hdr", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
             v.col("p_t", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                 v.text("nm", "Import / Export Pack", v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(c_text()) }))
                 v.text("sub", "Accountless one-click sharing for $f_name", sub_st)
@@ -1622,21 +1681,13 @@ priv fn draw_pack_panel(mut v: ui.View<Msg>, s: AppState) {
                 v.text("ed", exp_desc, sub_st)
                 v.row("e_acts", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
                     cf_cta_button(mut v, "btn_copy_pack", "Copy Pack Code", matched_count == 0, .CopyPackCode)
-                    ui.kit.button(
-                        mut v,
-                        "btn_save_pack",
-                        "Save .bloodpack",
-                        ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: matched_count == 0 },
-                        .Dark,
-                        .SavePackFile,
-                    )
                 }
             }
 
             // Import card
             v.col("imp_card", ui.Box { w: .Fill, gap: 8.0, style: card_st }) { mut v =>
                 v.text("ih", "IMPORT ADDON PACK", sec_st)
-                v.text("id", "Paste a friend's BF1:... code or .bloodpack JSON to install missing addons into $f_name.", sub_st)
+                v.text("id", "Paste a friend's BF1:... pack code to install missing addons into $f_name.", sub_st)
                 v.row("i_clip_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
                     ui.kit.button(
                         mut v,
@@ -1665,7 +1716,7 @@ priv fn draw_pack_panel(mut v: ui.View<Msg>, s: AppState) {
                         )
                     }
                 }
-                v.field("pack_in", "Paste BF1:... code or .bloodpack JSON...", s.pack_import_text, ui.FieldSpec { style: field_st }) { move next =>
+                v.field("pack_in", "Paste BF1:... pack code...", s.pack_import_text, ui.FieldSpec { style: field_st }) { move next =>
                     .SetPackImportText(move next)
                 }
                 if !s.pack_parse_err.is_empty() {
@@ -1738,6 +1789,8 @@ priv fn draw_pack_panel(mut v: ui.View<Msg>, s: AppState) {
                         }
                     }
                 }
+            }
+        }
             }
         }
     }
@@ -2009,9 +2062,6 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .CopyPackCode => {
             s.pending = .CopyPackCode
         }
-        .SavePackFile => {
-            s.pending = .SavePackFile
-        }
         .SetPackImportText(t) => {
             s.pack_import_text = move t
             if s.pack_import_text.trim().is_empty() {
@@ -2160,13 +2210,13 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .ToggleAutoUpdateAll => {
             s.config.auto_update_all = !s.config.auto_update_all
             s.pending_config_save = true
-            s.status_msg = if s.config.auto_update_all { "Enabled auto-update all addons on launch" } else { "Disabled auto-update all addons on launch" }
+            s.status_msg = if s.config.auto_update_all { "Enabled auto-update all addons (on launch & hourly)" } else { "Disabled auto-update all addons" }
             s.status_is_err = false
         }
         .ToggleAutoUpdateApp => {
             s.config.auto_update_app = !s.config.auto_update_app
             s.pending_config_save = true
-            s.status_msg = if s.config.auto_update_app { "Enabled auto-update BloodForge on launch" } else { "Disabled auto-update BloodForge on launch" }
+            s.status_msg = if s.config.auto_update_app { "Enabled auto-update BloodForge (on launch & hourly)" } else { "Disabled auto-update BloodForge" }
             s.status_is_err = false
         }
         .CheckAppUpdate => {
@@ -2347,6 +2397,7 @@ priv fn run_bg_job(move job: BgJob, appdata: str, cur_exe: str, gh_token: str) -
 
             let ok_n: u64 = 0
             let fail_n: u64 = 0
+            let last_fail_reason = ""
             let handled: Set<u64> = Set.new<u64>()
             for cf_mod in fetched_mods {
                 let _ = handled.insert(cf_mod.id)
@@ -2370,14 +2421,17 @@ priv fn run_bg_job(move job: BgJob, appdata: str, cur_exe: str, gh_token: str) -
                                 break
                             }
                         }
-                        if install_or_update_addon(addons_dir, cf_mod.clone(), file, prev).is_ok() {
-                            ok_n += 1
-                        } else {
-                            fail_n += 1
+                        match install_or_update_addon(addons_dir, cf_mod.clone(), file, prev) {
+                            .Ok(_) => ok_n += 1
+                            .Err(e) => {
+                                fail_n += 1
+                                last_fail_reason = e
+                            }
                         }
                     }
                     .None => {
                         fail_n += 1
+                        last_fail_reason = "No compatible file for ${cf_mod.name}"
                     }
                 }
             }
@@ -2391,12 +2445,12 @@ priv fn run_bg_job(move job: BgJob, appdata: str, cur_exe: str, gh_token: str) -
                 ok_count: ok_n,
                 fail_count: fail_n,
                 rescanned: move rescanned,
-                err: .None,
+                err: if fail_n > 0 && ok_n == 0 && !last_fail_reason.is_empty() { .Some(last_fail_reason) } else { .None },
             }
         }
-        .CheckAppUpdate { auto_install } => {
+        .CheckAppUpdate { auto_install, silent } => {
             let res = check_github_release(gh_token)
-            .AppUpdateChecked { auto_install, result: move res }
+            .AppUpdateChecked { auto_install, silent, result: move res }
         }
         .DownloadAppUpdate { rel } => {
             let tag = rel.tag.clone()
@@ -2731,7 +2785,7 @@ priv fn process_effects(
             changed = true
         }
         .CheckAppUpdate => {
-            let _ = enqueue_job(job_tx, .CheckAppUpdate { auto_install: false })
+            let _ = enqueue_job(job_tx, .CheckAppUpdate { auto_install: false, silent: false })
             changed = true
         }
         .DownloadAppUpdate => {
@@ -2757,28 +2811,6 @@ priv fn process_effects(
                             s.status_is_err = false
                         }
                         .Some(err) => {
-                            s.status_msg = err
-                            s.status_is_err = true
-                        }
-                    }
-                }
-            }
-            changed = true
-        }
-        .SavePackFile => {
-            if active_flavor(s) is .Some(fl) {
-                let pack = build_addon_pack(fl.key.clone(), fl.name.clone(), s.config.release_channel, s.installed.clone())
-                if pack.addons.is_empty() {
-                    s.status_msg = "No CurseForge-matched addons to export in ${fl.short_name}."
-                    s.status_is_err = true
-                } else {
-                    let cnt = pack.addons.len()
-                    match save_pack_file(fl.key, pack) {
-                        .Ok(path) => {
-                            s.status_msg = "Saved $cnt-addon pack to $path"
-                            s.status_is_err = false
-                        }
-                        .Err(err) => {
                             s.status_msg = err
                             s.status_is_err = true
                         }
@@ -2848,7 +2880,8 @@ priv fn process_effects(
 
     if s.pending_auto_app_update && (s.pending is .None) {
         s.pending_auto_app_update = false
-        let _ = enqueue_job(job_tx, .CheckAppUpdate { auto_install: true })
+        s.app_update_checking = true
+        let _ = enqueue_job(job_tx, .CheckAppUpdate { auto_install: s.config.auto_update_app, silent: true })
         changed = true
     }
 
@@ -3061,7 +3094,7 @@ priv fn apply_bg_event(mut s: AppState, mut sh: ui.Window, move ev: BgEvent) nee
                 }
             }
         }
-        .AppUpdateChecked { auto_install, result } => {
+        .AppUpdateChecked { auto_install, silent, result } => {
             s.app_update_checking = false
             match move result {
                 .Ok(.Some(rel)) => {
@@ -3082,14 +3115,14 @@ priv fn apply_bg_event(mut s: AppState, mut sh: ui.Window, move ev: BgEvent) nee
                 .Ok(.None) => {
                     s.app_update = .None
                     s.app_update_note = "BloodForge v$APP_VERSION is up to date."
-                    if !auto_install {
+                    if !silent {
                         s.status_msg = "BloodForge v$APP_VERSION is up to date."
                         s.status_is_err = false
                     }
                 }
                 .Err(err) => {
                     s.app_update_note = err.clone()
-                    if !auto_install {
+                    if !silent {
                         s.status_msg = err
                         s.status_is_err = true
                     }
@@ -3195,6 +3228,7 @@ priv fn run_app() -> u8
         }
 
         let open = true
+        let center_id = ui.key("viewport").child("root").child("body").child("center")
         let browse_id = ui.key("viewport").child("root").child("body").child("center").child("browse").child("browse_scroll_wrap").child("browse_list")
         let browse_sb_id = ui.key("viewport").child("root").child("body").child("center").child("browse").child("browse_scroll_wrap").child("browse_sb")
         let my_id = ui.key("viewport").child("root").child("body").child("center").child("my_addons").child("my_scroll_wrap").child("my_list")
@@ -3204,6 +3238,10 @@ priv fn run_app() -> u8
         let dragging_sb = false
         let sb_hover = false
         let drag_grab_off: f32 = 0.0
+        let startup_refresh_pending = !app.checking_updates
+        let startup_timer = std.time.Timer.start()
+        let addon_upd_timer = std.time.Timer.start()
+        let app_upd_timer = std.time.Timer.start()
         while open {
             let wait_ms: u64 = if !(app.pending is .None) || !app.pending_icons.is_empty() || !app.pending_screenshots.is_empty() || app.pending_config_save || app.pending_autostart_sync.is_some() || app.pending_open_url.is_some() || app.pending_auto_app_update { 0u64 } else { 16u64 }
             for zi in 0..16u64 {
@@ -3295,8 +3333,46 @@ priv fn run_app() -> u8
                 }
             }
 
+            // Automatic background refresh 1s after launch so cached UI renders instantly
+            // while still picking up any filesystem/update changes off the main thread.
+            if startup_refresh_pending && startup_timer.elapsed_ms() >= STARTUP_REFRESH_DELAY_MS && !app.checking_updates && !app.updating_all && !app.pack_importing && (app.pending is .None) {
+                startup_refresh_pending = false
+                addon_upd_timer = std.time.Timer.start()
+                if active_flavor(app) is .Some(f) && f.installed {
+                    app.checking_updates = true
+                    app.pending = .CheckUpdates
+                    sb_changed = true
+                }
+            }
+
+            // Periodic hourly checks for addon updates and BloodForge app updates
+            if addon_upd_timer.elapsed_ms() >= AUTO_UPDATE_INTERVAL_MS && !app.checking_updates && !app.updating_all && !app.pack_importing && (app.pending is .None) {
+                addon_upd_timer = std.time.Timer.start()
+                if !app.config.api_key.trim().is_empty() {
+                    if active_flavor(app) is .Some(f) && f.installed {
+                        app.checking_updates = true
+                        app.auto_update_after_check = app.config.auto_update_all
+                        app.pending = .CheckUpdates
+                        sb_changed = true
+                    }
+                }
+            }
+            if app_upd_timer.elapsed_ms() >= AUTO_UPDATE_INTERVAL_MS && !app.app_update_checking && !app.app_update_downloading && !app.pending_auto_app_update {
+                app_upd_timer = std.time.Timer.start()
+                app.pending_auto_app_update = true
+                sb_changed = true
+            }
+
             let did_work = process_effects(mut app, mut sh, job_ch, ev_ch)
             if app.should_quit_for_update { break }
+
+            // Sync center pane width for responsive table columns
+            if w.rect_of(center_id) is .Some(cr) {
+                if (cr.w - app.center_w) > 0.5 || (app.center_w - cr.w) > 0.5 {
+                    app.center_w = cr.w
+                    sb_changed = true
+                }
+            }
 
             // Sync exact scroll offsets, viewport heights, and laid-out content heights for live scrollbars
             if app.tab == .Browse {

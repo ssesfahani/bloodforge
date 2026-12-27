@@ -32,8 +32,8 @@ pub fn install_or_update_addon(
 
     let url = file.resolved_download_url()
     let req = http.ClientRequest.get(url)
-        .with_timeout(http.ClientTimeout { total_ms: 60_000 })
-        .with_max_response_bytes(64 * 1024 * 1024)
+        .with_timeout(http.ClientTimeout { total_ms: 180_000 })
+        .with_max_response_bytes(512 * 1024 * 1024)
     let resp = http.Client.execute(req) catch {
         _ => return .Err("Download failed for ${cf_mod.name}")
     }
@@ -42,9 +42,15 @@ pub fn install_or_update_addon(
         _ => return .Err("Download failed for ${cf_mod.name} (HTTP $st_code)")
     }
 
-    let opts = zip.Options.default()
+    let opts = zip.Options {
+        max_entries: 65_536u64,
+        max_archive_bytes: 512u64 * 1024u64 * 1024u64,
+        max_entry_bytes: 256u64 * 1024u64 * 1024u64,
+        max_inflated_bytes: 1024u64 * 1024u64 * 1024u64,
+        max_inflate_bytes: 256u64 * 1024u64 * 1024u64,
+    }
     let archive = zip.Archive.from_bytes_with(ok.bytes(), opts) catch {
-        _ => return .Err("Invalid ZIP archive for ${cf_mod.name}")
+        e => return .Err("Invalid ZIP archive for ${cf_mod.name} (${std.text.show(e)})")
     }
 
     let entries = archive.entries()

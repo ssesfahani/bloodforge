@@ -5,7 +5,7 @@ Package {
     windows: Windows {
         icon: "assets/bloodforge.ico"
         product: "BloodForge"
-        description: "World of Warcraft Addon Manager"
+        description: "BloodForge"
         company: "BloodForge"
         copyright: "2026"
     }

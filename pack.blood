@@ -146,11 +146,11 @@ pub fn encode_addon_pack(pack: AddonPack) -> str {
     "${PACK_PREFIX}$encoded"
 }
 
-/// Decodes either a `BF1:...` share code or a raw `.bloodpack` JSON payload.
+/// Decodes a `BF1:...` share code into an `AddonPack`.
 pub fn decode_addon_pack(raw: str) -> Result<AddonPack, str> {
     let trimmed = raw.trim()
     if trimmed.is_empty() {
-        return .Err("Paste a BF1:... pack code or .bloodpack JSON first.")
+        return .Err("Paste a BF1:... pack code first.")
     }
 
     let json_text = if trimmed.starts_with("BF1:") || trimmed.starts_with("bf1:") {
@@ -159,10 +159,8 @@ pub fn decode_addon_pack(raw: str) -> Result<AddonPack, str> {
             .Ok(txt) => move txt
             .Err(e) => return .Err(e)
         }
-    } else if trimmed.starts_with("{") {
-        trimmed.clone()
     } else {
-        return .Err("Unrecognized pack format. Expected a BF1:... code or .bloodpack JSON.")
+        return .Err("Unrecognized pack code. Expected a BF1:... share code.")
     }
 
     let parsed = std.json.decode<AddonPack>(json_text) catch {
@@ -198,8 +196,7 @@ pub fn decode_addon_pack(raw: str) -> Result<AddonPack, str> {
     })
 }
 
-/// Copies `text` to the Windows clipboard via a temp file + PowerShell `Set-Clipboard`
-/// (handles arbitrarily large pack codes with zero shell-escaping issues).
+/// Copies `text` to the system clipboard (Windows PowerShell, macOS `pbcopy`, Linux `wl-copy`/`xclip`/`xsel`).
 pub fn copy_text_to_clipboard(text: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let dir = appdata_dir()
     let _ = std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => () }
@@ -212,70 +209,100 @@ pub fn copy_text_to_clipboard(text: str) -> Option<str> needs { std.sys.Env, std
     }
     if write_err.is_some() { return write_err }
 
-    let safe_path = tmp_path.replace("'", "''")
-    let cmd = std.sys.command("powershell.exe")
-    cmd.args.push("-NoProfile")
-    cmd.args.push("-NonInteractive")
-    cmd.args.push("-WindowStyle")
-    cmd.args.push("Hidden")
-    cmd.args.push("-Command")
-    cmd.args.push("Get-Content -Raw -LiteralPath '$safe_path' | Set-Clipboard; Remove-Item -LiteralPath '$safe_path' -ErrorAction SilentlyContinue")
+    if std.os.windows() {
+        let safe_path = tmp_path.replace("'", "''")
+        let cmd = std.sys.command("powershell.exe")
+        cmd.args.push("-NoProfile")
+        cmd.args.push("-NonInteractive")
+        cmd.args.push("-WindowStyle")
+        cmd.args.push("Hidden")
+        cmd.args.push("-Command")
+        cmd.args.push("Get-Content -Raw -LiteralPath '$safe_path' | Set-Clipboard; Remove-Item -LiteralPath '$safe_path' -ErrorAction SilentlyContinue")
 
-    try {
+        return try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status is std.sys.Exit.Code { code: 0 } {
+                .None
+            } else {
+                .Some("Failed to copy pack code to Windows clipboard.")
+            }
+        } catch {
+            _ => .Some("Failed to invoke powershell.exe for clipboard copy.")
+        }
+    }
+
+    let safe_sh = tmp_path.replace("'", "'\\''")
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args.push("-c")
+    if std.os.macos() {
+        cmd.args.push("pbcopy < '$safe_sh'")
+    } else {
+        cmd.args.push("wl-copy < '$safe_sh' 2>/dev/null || xclip -selection clipboard < '$safe_sh' 2>/dev/null || xsel --clipboard --input < '$safe_sh' 2>/dev/null")
+    }
+
+    let res: Option<str> = try {
         let out = std.sys.Process.run(cmd)?
         if out.status is std.sys.Exit.Code { code: 0 } {
             .None
         } else {
-            .Some("Failed to copy pack code to Windows clipboard.")
+            .Some("Failed to copy pack code to clipboard.")
         }
     } catch {
-        _ => .Some("Failed to invoke powershell.exe for clipboard copy.")
+        _ => .Some("Failed to invoke system clipboard helper.")
     }
+    let _ = std.sys.Fs.remove(tmp_path) catch { std.sys.IoError { .. } => () }
+    res
 }
 
-/// Reads plain text from the Windows clipboard via PowerShell `Get-Clipboard -Raw`.
+/// Reads plain text from the system clipboard (Windows PowerShell, macOS `pbpaste`, Linux `wl-paste`/`xclip`/`xsel`).
 pub fn read_text_from_clipboard() -> Result<str, str> needs { std.sys.Process } {
-    let cmd = std.sys.command("powershell.exe")
-    cmd.args.push("-NoProfile")
-    cmd.args.push("-NonInteractive")
-    cmd.args.push("-WindowStyle")
-    cmd.args.push("Hidden")
-    cmd.args.push("-Command")
-    cmd.args.push("Get-Clipboard -Raw")
+    if std.os.windows() {
+        let cmd = std.sys.command("powershell.exe")
+        cmd.args.push("-NoProfile")
+        cmd.args.push("-NonInteractive")
+        cmd.args.push("-WindowStyle")
+        cmd.args.push("Hidden")
+        cmd.args.push("-Command")
+        cmd.args.push("Get-Clipboard -Raw")
 
+        return try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status is std.sys.Exit.Code { code: 0 } {
+                .Ok(out.stdout.trim())
+            } else {
+                .Err("Could not read text from Windows clipboard.")
+            }
+        } catch {
+            _ => .Err("Failed to invoke powershell.exe for clipboard paste.")
+        }
+    }
+
+    if std.os.macos() {
+        let cmd = std.sys.command("pbpaste")
+        return try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status is std.sys.Exit.Code { code: 0 } {
+                .Ok(out.stdout.trim())
+            } else {
+                .Err("Could not read text from macOS clipboard.")
+            }
+        } catch {
+            _ => .Err("Failed to invoke pbpaste for clipboard paste.")
+        }
+    }
+
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args.push("-c")
+    cmd.args.push("wl-paste --no-newline 2>/dev/null || xclip -selection clipboard -o 2>/dev/null || xsel --clipboard --output 2>/dev/null")
     try {
         let out = std.sys.Process.run(cmd)?
         if out.status is std.sys.Exit.Code { code: 0 } {
             .Ok(out.stdout.trim())
         } else {
-            .Err("Could not read text from Windows clipboard.")
+            .Err("Could not read text from clipboard.")
         }
     } catch {
-        _ => .Err("Failed to invoke powershell.exe for clipboard paste.")
-    }
-}
-
-/// Saves a pretty-printed `.bloodpack` JSON file under `%APPDATA%\bloodforge\packs\`.
-pub fn save_pack_file(flavor_key: str, pack: AddonPack) -> Result<str, str> needs { std.sys.Env, std.sys.Fs } {
-    let dir = std.path.join(appdata_dir(), "packs")
-    let mk_err: Option<str> = try {
-        std.sys.Fs.make_dir_all(dir)?
-        .None
-    } catch {
-        std.sys.IoError { .. } => .Some("Failed to create packs directory.")
-    }
-    if mk_err is .Some(e) { return .Err(e) }
-
-    let clean_key = flavor_key.replace("_", "").trim()
-    let fname = if clean_key.is_empty() { "wow.bloodpack" } else { "$clean_key.bloodpack" }
-    let path = std.path.join(dir, fname)
-    let raw = std.json.encode<AddonPack>(pack)
-    let pretty = std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw }
-    try {
-        std.sys.write_text(path.clone(), pretty)?
-        .Ok(move path)
-    } catch {
-        std.sys.IoError { .. } => .Err("Failed to save .bloodpack file.")
+        _ => .Err("Failed to invoke system clipboard helper.")
     }
 }
 
@@ -304,9 +331,20 @@ test "encode and decode addon pack roundtrip" {
     }
 }
 
-test "decode raw json bloodpack and deduplicate" {
-    let raw = "{\"v\":1,\"flavor_key\":\"_classic_\",\"flavor_name\":\"WoW MoP Classic\",\"channel\":\"Release\",\"addons\":[{\"mod_id\":6124,\"name\":\"Auctionator\"},{\"mod_id\":6124,\"name\":\"Duplicate\"},{\"mod_id\":0,\"name\":\"Invalid\"}]}"
-    match decode_addon_pack(raw) {
+test "decode addon pack deduplicates and drops invalid ids" {
+    let pack = AddonPack {
+        v: 1u64,
+        flavor_key: "_classic_",
+        flavor_name: "WoW MoP Classic",
+        channel: "Release",
+        addons: [
+            AddonPackEntry { mod_id: 6124u64, name: "Auctionator" },
+            AddonPackEntry { mod_id: 6124u64, name: "Duplicate" },
+            AddonPackEntry { mod_id: 0u64, name: "Invalid" },
+        ],
+    }
+    let code = encode_addon_pack(pack)
+    match decode_addon_pack(code) {
         .Ok(decoded) => {
             assert decoded.addons.len() == 1u64
             assert decoded.addons[0].mod_id == 6124u64
