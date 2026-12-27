@@ -3202,10 +3202,7 @@ priv fn run_app() -> u8
     let job_ch: std.sync.Channel<BgJob> = std.sync.Channel.new<BgJob>(128u64)
     let ev_ch: std.sync.Channel<BgEvent> = std.sync.Channel.new<BgEvent>(256u64)
     let bg_appdata = appdata_dir()
-    let raw_arg0 = std.sys.Env.arg(0u64) ?? ""
-    let bg_cur_exe = if raw_arg0.trim().is_empty() { "" } else {
-        std.sys.Fs.resolve(raw_arg0) catch { std.sys.IoError { .. } => raw_arg0.clone() }
-    }
+    let bg_cur_exe = current_exe_path()
     let bg_gh_token = (std.sys.Env.var("GITHUB_TOKEN") ?? (std.sys.Env.var("GH_TOKEN") ?? "")).trim()
 
     scope {
