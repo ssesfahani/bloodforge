@@ -50,9 +50,30 @@ pub struct AppConfig {
     pub auto_update_app: bool
 }
 
+pub fn os_display_name() -> str {
+    if std.os.macos() { return "macOS" }
+    if std.os.windows() { return "Windows" }
+    "Linux"
+}
+
 pub fn appdata_dir() -> str needs { std.sys.Env } {
-    let base = std.sys.Env.var("APPDATA") ?? "."
-    std.path.join(base, "bloodforge")
+    if std.os.macos() {
+        if std.sys.Env.var("HOME") is .Some(home) && !home.trim().is_empty() {
+            return std.path.join(std.path.join(std.path.join(home, "Library"), "Application Support"), "bloodforge")
+        }
+        return ".bloodforge"
+    }
+    if std.os.windows() {
+        let base = std.sys.Env.var("APPDATA") ?? "."
+        return std.path.join(base, "bloodforge")
+    }
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) && !xdg.trim().is_empty() {
+        return std.path.join(xdg, "bloodforge")
+    }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.trim().is_empty() {
+        return std.path.join(std.path.join(home, ".config"), "bloodforge")
+    }
+    ".bloodforge"
 }
 
 pub fn config_path() -> str needs { std.sys.Env } {
@@ -63,19 +84,47 @@ pub fn icons_cache_dir() -> str needs { std.sys.Env } {
     std.path.join(appdata_dir(), "icons")
 }
 
-pub fn default_wow_root() -> str needs { std.sys.Fs } {
-    let candidates: [str; 5] = [
-        r"C:\Program Files (x86)\World of Warcraft",
-        r"C:\Program Files\World of Warcraft",
-        r"D:\World of Warcraft",
-        r"D:\Games\World of Warcraft",
-        r"E:\World of Warcraft",
-    ]
-    for c in candidates {
-        let ok = std.sys.Fs.exists(c) catch { std.sys.IoError { .. } => false }
-        if ok { return c.clone() }
+pub fn default_wow_root() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.os.macos() {
+        let candidates: Vec<str> = [
+            "/Applications/World of Warcraft",
+            "/Users/Shared/World of Warcraft",
+        ]
+        if std.sys.Env.var("HOME") is .Some(home) && !home.trim().is_empty() {
+            candidates.push(std.path.join(std.path.join(home, "Applications"), "World of Warcraft"))
+        }
+        for c in candidates {
+            let ok = std.sys.Fs.exists(c) catch { std.sys.IoError { .. } => false }
+            if ok { return c.clone() }
+        }
+        return "/Applications/World of Warcraft"
     }
-    r"C:\Program Files (x86)\World of Warcraft"
+    if std.os.windows() {
+        let candidates: [str; 5] = [
+            r"C:\Program Files (x86)\World of Warcraft",
+            r"C:\Program Files\World of Warcraft",
+            r"D:\World of Warcraft",
+            r"D:\Games\World of Warcraft",
+            r"E:\World of Warcraft",
+        ]
+        for c in candidates {
+            let ok = std.sys.Fs.exists(c) catch { std.sys.IoError { .. } => false }
+            if ok { return c.clone() }
+        }
+        return r"C:\Program Files (x86)\World of Warcraft"
+    }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.trim().is_empty() {
+        let candidates: [str; 2] = [
+            std.path.join(std.path.join(home, "Games"), "world-of-warcraft"),
+            std.path.join(home, "World of Warcraft"),
+        ]
+        for c in candidates {
+            let ok = std.sys.Fs.exists(c) catch { std.sys.IoError { .. } => false }
+            if ok { return c.clone() }
+        }
+        return std.path.join(std.path.join(home, "Games"), "world-of-warcraft")
+    }
+    "."
 }
 
 pub fn load_config() -> AppConfig needs { std.sys.Env, std.sys.Fs } {
@@ -141,41 +190,161 @@ pub fn save_config(cfg: AppConfig) -> Option<str> needs { std.sys.Env, std.sys.F
     }
 }
 
-/// Registers or removes BloodForge in the current user's Windows startup Run key
-/// (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
-pub fn set_windows_autostart(enabled: bool) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
+/// Opens an external URL in the system's default browser.
+pub fn open_url(url: str) -> Option<str> needs { std.sys.Process } {
+    if std.os.macos() {
+        let cmd = std.sys.command("open")
+        cmd.args.push(url.clone())
+        let res: Option<str> = try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status is std.sys.Exit.Code { code: 0 } { .None } else { .Some("Failed to open $url in default browser.") }
+        } catch {
+            _ => .Some("Failed to run 'open' to launch default browser.")
+        }
+        return res
+    }
+    if std.os.windows() {
+        let cmd = std.sys.command("cmd.exe")
+        cmd.args.push("/c")
+        cmd.args.push("start")
+        cmd.args.push("")
+        cmd.args.push(url.clone())
+        let res: Option<str> = try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status is std.sys.Exit.Code { code: 0 } { .None } else { .Some("Failed to open $url in default browser.") }
+        } catch {
+            _ => .Some("Failed to launch default browser.")
+        }
+        return res
+    }
+    let cmd = std.sys.command("xdg-open")
+    cmd.args.push(url.clone())
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status is std.sys.Exit.Code { code: 0 } { .None } else { .Some("Failed to open $url in default browser.") }
+    } catch {
+        _ => .Some("Failed to run 'xdg-open' to launch default browser.")
+    }
+}
+
+/// Opens a local folder in the system file manager (Finder / Explorer / xdg-open).
+pub fn open_folder(path: str) -> Option<str> needs { std.sys.Process } {
+    if std.os.macos() {
+        let cmd = std.sys.command("open")
+        cmd.args.push(path.clone())
+        let res: Option<str> = try {
+            let out = std.sys.Process.run(cmd)?
+            if out.status is std.sys.Exit.Code { code: 0 } { .None } else { .Some("Failed to open folder in Finder.") }
+        } catch {
+            _ => .Some("Failed to run 'open' for folder.")
+        }
+        return res
+    }
+    if std.os.windows() {
+        let cmd = std.sys.command("explorer.exe")
+        cmd.args.push(path.clone())
+        let _ = try { let _ = std.sys.Process.run(cmd)?; () } catch { _ => () }
+        return .None
+    }
+    let cmd = std.sys.command("xdg-open")
+    cmd.args.push(path.clone())
+    try {
+        let out = std.sys.Process.run(cmd)?
+        if out.status is std.sys.Exit.Code { code: 0 } { .None } else { .Some("Failed to open folder.") }
+    } catch {
+        _ => .Some("Failed to run 'xdg-open' for folder.")
+    }
+}
+
+/// Registers or removes BloodForge to launch automatically on user login/startup.
+pub fn set_autostart(enabled: bool) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.os.windows() {
+        let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
+        if enabled {
+            let raw_arg0 = std.sys.Env.arg(0u64) ?? ""
+            if raw_arg0.trim().is_empty() {
+                return .Some("Could not determine executable path for startup registration.")
+            }
+            let exe_path = std.sys.Fs.resolve(raw_arg0) catch { std.sys.IoError { .. } => raw_arg0.clone() }
+            let cmd = std.sys.command("reg.exe")
+            cmd.args.push("add")
+            cmd.args.push(run_key)
+            cmd.args.push("/v")
+            cmd.args.push("BloodForge")
+            cmd.args.push("/t")
+            cmd.args.push("REG_SZ")
+            cmd.args.push("/d")
+            cmd.args.push("\"$exe_path\"")
+            cmd.args.push("/f")
+            let res: Option<str> = try {
+                let out = std.sys.Process.run(cmd)?
+                if out.status is std.sys.Exit.Code { code: 0 } { .None } else { .Some("Failed to register BloodForge on Windows startup.") }
+            } catch {
+                _ => .Some("Failed to run reg.exe for Windows startup.")
+            }
+            return res
+        }
+
+        let cmd = std.sys.command("reg.exe")
+        cmd.args.push("delete")
+        cmd.args.push(run_key)
+        cmd.args.push("/v")
+        cmd.args.push("BloodForge")
+        cmd.args.push("/f")
+        let _ = try { let _ = std.sys.Process.run(cmd)?; () } catch { _ => () }
+        return .None
+    }
+
+    if std.os.macos() {
+        let home = std.sys.Env.var("HOME") ?? ""
+        if home.trim().is_empty() {
+            return .Some("Could not determine HOME directory for macOS LaunchAgent.")
+        }
+        let agents_dir = std.path.join(std.path.join(home, "Library"), "LaunchAgents")
+        let plist_path = std.path.join(agents_dir, "com.bloodforge.app.plist")
+        if enabled {
+            let raw_arg0 = std.sys.Env.arg(0u64) ?? ""
+            if raw_arg0.trim().is_empty() {
+                return .Some("Could not determine executable path for startup registration.")
+            }
+            let exe_path = std.sys.Fs.resolve(raw_arg0) catch { std.sys.IoError { .. } => raw_arg0.clone() }
+            let esc = exe_path.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>com.bloodforge.app</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>$esc</string>\n  </array>\n  <key>RunAtLoad</key>\n  <true/>\n</dict>\n</plist>\n"
+            let res: Option<str> = try {
+                std.sys.Fs.make_dir_all(agents_dir)?
+                std.sys.write_text(plist_path, plist)?
+                .None
+            } catch {
+                std.sys.IoError { .. } => .Some("Failed to write macOS LaunchAgent plist.")
+            }
+            return res
+        }
+        let _ = std.sys.Fs.remove_tree(plist_path) catch { std.sys.IoError { .. } => () }
+        return .None
+    }
+
+    // Linux XDG autostart
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.trim().is_empty() {
+        return .Some("Could not determine HOME directory for autostart.")
+    }
+    let autostart_dir = std.path.join(std.path.join(home, ".config"), "autostart")
+    let desktop_path = std.path.join(autostart_dir, "bloodforge.desktop")
     if enabled {
         let raw_arg0 = std.sys.Env.arg(0u64) ?? ""
         if raw_arg0.trim().is_empty() {
             return .Some("Could not determine executable path for startup registration.")
         }
         let exe_path = std.sys.Fs.resolve(raw_arg0) catch { std.sys.IoError { .. } => raw_arg0.clone() }
-        let cmd = std.sys.command("reg.exe")
-        cmd.args.push("add")
-        cmd.args.push(run_key)
-        cmd.args.push("/v")
-        cmd.args.push("BloodForge")
-        cmd.args.push("/t")
-        cmd.args.push("REG_SZ")
-        cmd.args.push("/d")
-        cmd.args.push("\"$exe_path\"")
-        cmd.args.push("/f")
-        let res: Option<str> = try {
-            let out = std.sys.Process.run(cmd)?
-            if out.status is std.sys.Exit.Code { code: 0 } { .None } else { .Some("Failed to register BloodForge on Windows startup.") }
+        let entry = "[Desktop Entry]\nType=Application\nName=BloodForge\nExec=\"$exe_path\"\nX-GNOME-Autostart-enabled=true\n"
+        return try {
+            std.sys.Fs.make_dir_all(autostart_dir)?
+            std.sys.write_text(desktop_path, entry)?
+            .None
         } catch {
-            _ => .Some("Failed to run reg.exe for Windows startup.")
+            std.sys.IoError { .. } => .Some("Failed to write autostart desktop entry.")
         }
-        return res
     }
-
-    let cmd = std.sys.command("reg.exe")
-    cmd.args.push("delete")
-    cmd.args.push(run_key)
-    cmd.args.push("/v")
-    cmd.args.push("BloodForge")
-    cmd.args.push("/f")
-    let _ = try { let _ = std.sys.Process.run(cmd)?; () } catch { _ => () }
+    let _ = std.sys.Fs.remove_tree(desktop_path) catch { std.sys.IoError { .. } => () }
     .None
 }

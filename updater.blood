@@ -50,10 +50,24 @@ pub fn is_newer_version(latest: str, current: str) -> bool {
 priv fn resolve_gh_cli_token(env_token: str) -> str needs { std.sys.Process } {
     if !env_token.trim().is_empty() { return env_token.trim() }
 
-    let candidates: [str; 2] = [
-        r"C:\Program Files\GitHub CLI\gh.exe",
-        "gh.exe",
-    ]
+    let candidates: Vec<str> = if std.os.windows() {
+        [
+            r"C:\Program Files\GitHub CLI\gh.exe",
+            "gh.exe",
+        ]
+    } else if std.os.macos() {
+        [
+            "/opt/homebrew/bin/gh",
+            "/usr/local/bin/gh",
+            "gh",
+        ]
+    } else {
+        [
+            "/usr/bin/gh",
+            "/usr/local/bin/gh",
+            "gh",
+        ]
+    }
     for bin in candidates {
         let cmd = std.sys.command(bin.clone())
         cmd.args.push("auth")
@@ -117,17 +131,26 @@ pub fn check_github_release(env_token: str) -> Result<Option<AppRelease>, str> n
         let arr = arr_v
         while (arr.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(elem) {
             let nm = elem.str_or("name", "") catch { std.json.Bad { .. } => "" }
-            if nm.ends_with(".exe") || nm.ends_with(".EXE") {
+            let matched = if std.os.windows() {
+                nm.ends_with(".exe") || nm.ends_with(".EXE")
+            } else if std.os.macos() {
+                (nm.contains("macos") || nm.contains("darwin")) && !nm.ends_with(".zip") && !nm.ends_with(".tar.gz") && !nm.ends_with(".dmg")
+            } else {
+                nm.contains("linux") && !nm.ends_with(".zip") && !nm.ends_with(".tar.gz")
+            }
+            if matched {
                 asset_id = elem.u64_or("id", 0) catch { std.json.Bad { .. } => 0 }
                 asset_name = nm.clone()
                 download_url = elem.str_or("browser_download_url", "") catch { std.json.Bad { .. } => "" }
-                if nm == "bloodforge.exe" || nm == "BloodForge.exe" { break }
+                if std.os.windows() && (nm == "bloodforge.exe" || nm == "BloodForge.exe") { break }
+                if std.os.macos() && (nm == "bloodforge-macos-arm64" || nm == "bloodforge-macos") { break }
             }
         }
     }
 
     if download_url.is_empty() && asset_id == 0 {
-        return .Err("Release $tag has no Windows .exe asset attached.")
+        let os_name = os_display_name()
+        return .Err("Release $tag has no $os_name binary asset attached.")
     }
 
     .Ok(.Some(AppRelease {
@@ -174,8 +197,19 @@ pub fn download_and_relaunch(rel: AppRelease, cur_exe: str, appdata: str, env_to
     }
 
     let slice = ok.bytes()
-    if slice.len() < 100_000u64 || slice[0] != 77u8 || slice[1] != 90u8 {
-        return .Err("Downloaded update file is not a valid Windows executable.")
+    let valid_bin = if slice.len() < 100_000u64 {
+        false
+    } else if std.os.windows() {
+        slice[0] == 77u8 && slice[1] == 90u8
+    } else if std.os.macos() {
+        (slice[0] == 0xcfu8 && slice[1] == 0xfau8 && slice[2] == 0xedu8 && slice[3] == 0xfeu8)
+            || (slice[0] == 0xcau8 && slice[1] == 0xfeu8 && slice[2] == 0xbau8 && slice[3] == 0xbeu8)
+    } else {
+        slice[0] == 0x7fu8 && slice[1] == 69u8 && slice[2] == 76u8 && slice[3] == 70u8
+    }
+    if !valid_bin {
+        let os_name = os_display_name()
+        return .Err("Downloaded update file is not a valid $os_name executable.")
     }
 
     let bytes: Vec<u8> = []
@@ -190,34 +224,63 @@ pub fn download_and_relaunch(rel: AppRelease, cur_exe: str, appdata: str, env_to
     }
     if wr_err is .Some(e) { return .Err(e) }
 
-    // Write detached PowerShell swap + relaunch helper
     let _ = std.sys.Fs.make_dir_all(appdata) catch { std.sys.IoError { .. } => () }
-    let ps1_path = std.path.join(appdata, "apply-update.ps1")
-    let script = "Start-Sleep -Milliseconds 600\r\n$$src = '$new_exe'\r\n$$dst = '$cur_exe'\r\nfor ($$i = 0; $$i -lt 30; $$i++) {\r\n  try { Move-Item -LiteralPath $$src -Destination $$dst -Force -ErrorAction Stop; break }\r\n  catch { Start-Sleep -Milliseconds 300 }\r\n}\r\nStart-Process -FilePath $$dst\r\n"
 
-    let ps_err: Option<str> = try {
-        std.sys.write_text(ps1_path, script)?
+    if std.os.windows() {
+        // Write detached PowerShell swap + relaunch helper
+        let ps1_path = std.path.join(appdata, "apply-update.ps1")
+        let script = "Start-Sleep -Milliseconds 600\r\n$$src = '$new_exe'\r\n$$dst = '$cur_exe'\r\nfor ($$i = 0; $$i -lt 30; $$i++) {\r\n  try { Move-Item -LiteralPath $$src -Destination $$dst -Force -ErrorAction Stop; break }\r\n  catch { Start-Sleep -Milliseconds 300 }\r\n}\r\nStart-Process -FilePath $$dst\r\n"
+
+        let ps_err: Option<str> = try {
+            std.sys.write_text(ps1_path, script)?
+            .None
+        } catch {
+            std.sys.IoError { .. } => .Some("Failed to write update helper script.")
+        }
+        if ps_err is .Some(e) { return .Err(e) }
+
+        // Spawn completely detached so BloodForge can exit immediately and release the .exe lock
+        let cmd = std.sys.command("cmd.exe")
+        cmd.args.push("/c")
+        cmd.args.push("start")
+        cmd.args.push("")
+        cmd.args.push("/b")
+        cmd.args.push("powershell.exe")
+        cmd.args.push("-NoProfile")
+        cmd.args.push("-WindowStyle")
+        cmd.args.push("Hidden")
+        cmd.args.push("-ExecutionPolicy")
+        cmd.args.push("Bypass")
+        cmd.args.push("-File")
+        cmd.args.push(ps1_path)
+
+        let sp_err: Option<str> = try {
+            let _ = std.sys.Process.run(cmd)?
+            .None
+        } catch {
+            _ => .Some("Failed to launch update installer helper.")
+        }
+        if sp_err is .Some(e) { return .Err(e) }
+        return .Ok(())
+    }
+
+    // macOS / Linux: make executable, swap, and relaunch detached
+    let sh_path = std.path.join(appdata, "apply-update.sh")
+    let q_new = std.os.shell_quote(new_exe)
+    let q_cur = std.os.shell_quote(cur_exe)
+    let sh_script = "#!/bin/sh\nsleep 0.6\nchmod +x $q_new\nmv -f $q_new $q_cur\nnohup $q_cur >/dev/null 2>&1 &\n"
+    let sh_err: Option<str> = try {
+        std.sys.write_text(sh_path, sh_script)?
         .None
     } catch {
         std.sys.IoError { .. } => .Some("Failed to write update helper script.")
     }
-    if ps_err is .Some(e) { return .Err(e) }
+    if sh_err is .Some(e) { return .Err(e) }
 
-    // Spawn completely detached so BloodForge can exit immediately and release the .exe lock
-    let cmd = std.sys.command("cmd.exe")
-    cmd.args.push("/c")
-    cmd.args.push("start")
-    cmd.args.push("")
-    cmd.args.push("/b")
-    cmd.args.push("powershell.exe")
-    cmd.args.push("-NoProfile")
-    cmd.args.push("-WindowStyle")
-    cmd.args.push("Hidden")
-    cmd.args.push("-ExecutionPolicy")
-    cmd.args.push("Bypass")
-    cmd.args.push("-File")
-    cmd.args.push(ps1_path)
-
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args.push("-c")
+    let q_sh = std.os.shell_quote(sh_path)
+    cmd.args.push("nohup /bin/sh $q_sh >/dev/null 2>&1 &")
     let sp_err: Option<str> = try {
         let _ = std.sys.Process.run(cmd)?
         .None
