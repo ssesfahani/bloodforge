@@ -87,7 +87,7 @@ pub fn CfFile.resolved_download_url(f: CfFile) -> str {
     let hi = f.id / 1000
     let lo = f.id % 1000
     let enc = url_encode(f.file_name)
-    "https://edge.forgecdn.net/files/$hi/$lo/$enc"
+    "https://mediafilez.forgecdn.net/files/$hi/$lo/$enc"
 }
 
 pub fn CfFile.release_label(f: CfFile) -> str {

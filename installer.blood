@@ -37,8 +37,9 @@ pub fn install_or_update_addon(
     let resp = http.Client.execute(req) catch {
         _ => return .Err("Download failed for ${cf_mod.name}")
     }
+    let st_code = resp.status
     let ok = resp.filter_status_ok() catch {
-        _ => return .Err("Download failed for ${cf_mod.name} (3rd-party download may be disabled)")
+        _ => return .Err("Download failed for ${cf_mod.name} (HTTP $st_code)")
     }
 
     let opts = zip.Options.default()
