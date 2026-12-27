@@ -8,4 +8,8 @@
 *.obj
 /bloodforge
 .DS_Store
-video/
+video/bloodforge-teaser.mp4
+video/soundtrack.wav
+video/stills*/
+video/footage/work/
+video/footage/*_boot.mp4

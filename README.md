@@ -2,40 +2,65 @@
   <a href="https://github.com/ssesfahani/bloodforge/raw/main/assets/bloodforge-teaser.mp4">
     <img src="assets/bloodforge-teaser.webp" alt="BloodForge Launch Teaser" width="820" />
   </a>
-  <br />
-  <sub><a href="https://github.com/ssesfahani/bloodforge/raw/main/assets/bloodforge-teaser.mp4">Watch full 1080p60 video with sound (MP4)</a></sub>
 </p>
 
 <h1 align="center">BloodForge</h1>
 
 <p align="center">
-  A native GPU-rendered CurseForge clone exclusively for <strong>World of Warcraft</strong> (all flavors), built in <a href="https://github.com/anomalyco/blood"><strong>Blood</strong></a> (<code>v0.0.24</code>) using <strong>Blood's <code>ui.kit</code></strong> (Win32 + Direct3D 12 + DirectWrite) and Blood's first-party <code>http</code>, <code>zip</code>, and <code>image</code> packages.
+  <strong>The fast, ad-free World of Warcraft addon manager.</strong><br />
+  No Electron. No Overwolf. No subscriptions. Just your addons.
 </p>
 
-## Features
-- **All WoW Flavors**: Auto-detects `_retail_`, `_forever_`, `_classic_era_`, `_classic_` (MoP), `_anniversary_` (TBC), `_titan_` (Wrath Titan Reforged), Cataclysm, Wrath, PTR/Beta, and custom `_..._` folders with Battle.net-style flavor crests.
-- **Exact CurseForge Fingerprinting & Update Matching**: `.toc`/`.xml`-traversed MurmurHash2 (seed = `1`) fingerprinting, strict release-channel filtering, and normalized version comparison.
-- **Pure-Blood Networking, Archives & Icons**:
-  - `pkg/http` (TLS 1.3) for live CurseForge Core API v1 search, update checks, and version lists.
-  - `pkg/zip` for CRC-32 & zip-slip validated addon installation and clean uninstalls.
-  - `pkg/image` + `ui.Window.upload_image` for real CurseForge addon icons with pre-decoded 64×64 raw RGBA disk caching in `%APPDATA%\bloodforge\icons\`.
-- **Accountless One-Click Import / Export**: Export your active WoW flavor's addon list as a compact `BF1:...` share code (copied straight to your clipboard) or a `.bloodpack` file, and import a friend's pack in one click with live preview and automatic skip-installed detection—no account or cloud login required.
-- **Startup & Automation**: Optional Windows startup registration (`HKCU\...\Run`) and auto-update all addons on launch (both off by default).
-- **Config & Cache**: Stored in `%APPDATA%\bloodforge\config.json` (CurseForge API key, WoW root directory, release channel, and startup preferences).
+---
 
-## CurseForge API Key Setup
-BloodForge uses the official CurseForge Core API (free for personal use). To generate your own key:
+## Why BloodForge?
 
-1. Go to the [CurseForge Developer Console — API Keys](https://console.curseforge.com/#/api-keys) and sign in (create a free organization/account if prompted).
-2. Copy your generated API key (`$2a$10$...`).
-3. Open **BloodForge** → **Settings** (bottom-left cog), paste the key into **CurseForge Core API Key (x-api-key)**, and click **Save & Re-scan WoW**.
+Your WoW addon manager shouldn't feel like a second web browser running in the background. BloodForge is a lightweight native Windows app built from scratch to do one thing well: keep your addons up to date and get out of your way.
 
-*(You can also set `BLOODFORGE_API_KEY` or `CURSEFORGE_API_KEY` as an environment variable.)*
+| | **BloodForge** | **CurseForge** |
+| :--- | :--- | :--- |
+| **Cold Start** | **< 0.1 seconds** (instant) | 5–10 seconds |
+| **Memory Usage** | **~15 MB RAM** | 400+ MB RAM |
+| **App Size** | **~4.5 MB** (single file) | 350+ MB install |
+| **Ads & Banners** | **Zero** | Video ads & sponsored sidebar |
+| **Price** | **Free forever** | Subscription to hide ads |
+| **Background Apps** | **None** | Overwolf runtime |
 
-## Build & Run
+---
+
+## Built for Players
+
+- **Zero Ads. Free Forever.** — No video ads, no sponsored sidebars, no "Go Premium" nags, and no Overwolf bloat.
+- **100% Local & Private** — No account required, no telemetry, and no background services. BloodForge stores everything locally on your PC and only ever connects to **CurseForge** (to search and download addons) and **GitHub** (for one-click self-updates).
+- **Every Version of World of Warcraft** — Automatically finds your Retail, Classic Era, Anniversary, MoP Classic, Wrath, Cataclysm, PTR/Beta, and custom WoW folders.
+- **One-Click Updates** — Detects all your installed addons automatically, checks for updates, lets you switch versions, or update everything at once.
+- **Open Source** — Every line of code is public and inspectable.
+
+---
+
+## Getting Started
+
+1. Download the latest **`bloodforge.exe`** from [Releases](https://github.com/ssesfahani/bloodforge/releases) and run it — no installer needed.
+2. Get a free personal CurseForge API key (takes ~30 seconds):
+   - Visit the [CurseForge Developer Console](https://console.curseforge.com/#/api-keys) and sign in.
+   - Create a free API key and copy it.
+3. Open **BloodForge → Settings** (bottom-left gear icon), paste your key, and click **Save & Re-scan WoW**.
+
+Your WoW installations and addons will appear immediately.
+
+---
+
+<details>
+<summary><strong>For Developers: Building from Source</strong></summary>
+
+BloodForge is written in [Blood](https://github.com/anomalyco/blood) (`v0.0.24`) using native Win32, Direct3D 12, and DirectWrite.
+
 ```powershell
-cd C:\Users\ssesf\.gemini\antigravity\scratch\bloodforge
 blood check --all-errors
 blood build bloodforge.main -o bloodforge.exe
 .\bloodforge.exe
 ```
+
+You can also set `BLOODFORGE_API_KEY` or `CURSEFORGE_API_KEY` as an environment variable instead of entering it in Settings. Config and cached addon icons live in `%APPDATA%\bloodforge\`.
+
+</details>
