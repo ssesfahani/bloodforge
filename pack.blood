@@ -132,8 +132,8 @@ pub fn build_addon_pack(
     }
     AddonPack {
         v: 1u64,
-        flavor_key,
-        flavor_name,
+        flavor_key: flavor_key.clone(),
+        flavor_name: flavor_name.clone(),
         channel: channel.label(),
         addons: move entries,
     }

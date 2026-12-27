@@ -1845,7 +1845,7 @@ priv fn run_bg_job(move job: BgJob) -> BgEvent needs { std.sys.Env, std.sys.Fs, 
                 for bi in chunk_start..chunk_end {
                     batch.push(mod_ids[bi])
                 }
-                match cf_get_mods_by_ids(api_key, move batch) {
+                match cf_get_mods_by_ids(api_key, batch) {
                     .Ok(ms) => {
                         for m in ms { fetched_mods.push(m.clone()) }
                     }
@@ -1887,7 +1887,7 @@ priv fn run_bg_job(move job: BgJob) -> BgEvent needs { std.sys.Env, std.sys.Fs, 
                                 break
                             }
                         }
-                        if install_or_update_addon(addons_dir, cf_mod.clone(), file, move prev).is_ok() {
+                        if install_or_update_addon(addons_dir, cf_mod.clone(), file, prev).is_ok() {
                             ok_n += 1
                         } else {
                             fail_n += 1
@@ -2159,7 +2159,7 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
                     s.status_is_err = true
                 } else {
                     let cnt = pack.addons.len()
-                    let code = encode_addon_pack(move pack)
+                    let code = encode_addon_pack(pack)
                     match copy_text_to_clipboard(code) {
                         .None => {
                             s.status_msg = "Copied $cnt-addon ${fl.short_name} pack code to clipboard!"
@@ -2182,7 +2182,7 @@ priv fn process_effects(mut s: AppState, mut sh: ui.Window) -> bool needs { std.
                     s.status_is_err = true
                 } else {
                     let cnt = pack.addons.len()
-                    match save_pack_file(fl.key, move pack) {
+                    match save_pack_file(fl.key, pack) {
                         .Ok(path) => {
                             s.status_msg = "Saved $cnt-addon pack to $path"
                             s.status_is_err = false
