@@ -1,0 +1,25 @@
+namespace bloodforge
+
+extern service TrayHost {
+    fn init(enabled: u32) -> u32 = "bf_tray_init"
+    fn set_enabled(enabled: u32) -> () = "bf_tray_set_enabled"
+    fn shutdown() -> () = "bf_tray_shutdown"
+}
+
+pub fn tray_init(enabled: bool) needs { TrayHost } {
+    if std.os.windows() {
+        let _ = TrayHost.init(if enabled { 1u32 } else { 0u32 })
+    }
+}
+
+pub fn tray_set_enabled(enabled: bool) needs { TrayHost } {
+    if std.os.windows() {
+        TrayHost.set_enabled(if enabled { 1u32 } else { 0u32 })
+    }
+}
+
+pub fn tray_shutdown() needs { TrayHost } {
+    if std.os.windows() {
+        TrayHost.shutdown()
+    }
+}

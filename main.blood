@@ -249,6 +249,7 @@ pub enum Msg {
     ToggleAutoStart,
     ToggleAutoUpdateAll,
     ToggleAutoUpdateApp,
+    ToggleMinimizeToTray,
     CheckAppUpdate,
     DownloadAndRelaunchApp,
     DismissStatus,
@@ -304,6 +305,7 @@ pub struct AppState {
     pub auto_update_after_check: bool
     pub pending_config_save: bool
     pub pending_autostart_sync: Option<bool>
+    pub pending_tray_sync: Option<bool>
     pub pending_open_url: Option<str>
 
     pub app_update: Option<AppRelease>
@@ -395,6 +397,7 @@ pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
         auto_update_after_check: auto_upd,
         pending_config_save: false,
         pending_autostart_sync: .None,
+        pending_tray_sync: .None,
         pending_open_url: .None,
         app_update: .None,
         app_update_checking: false,
@@ -1206,6 +1209,17 @@ priv fn draw_settings(mut v: ui.View<Msg>, s: AppState) {
                 s.config.auto_update_app,
                 .ToggleAutoUpdateApp,
             )
+            if std.os.windows() {
+                ui.kit.divider_h(mut v, "auto_div3", .Dark)
+                setting_switch_row(
+                    mut v,
+                    "sw_mintray",
+                    "Minimize to system tray",
+                    "Hide BloodForge from the taskbar into the system tray when minimized. Click the tray icon to restore.",
+                    s.config.minimize_to_tray,
+                    .ToggleMinimizeToTray,
+                )
+            }
         }
 
         v.col("card_app_upd", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
@@ -2236,6 +2250,13 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.status_msg = if s.config.auto_update_app { "Enabled auto-update BloodForge (on launch & hourly)" } else { "Disabled auto-update BloodForge" }
             s.status_is_err = false
         }
+        .ToggleMinimizeToTray => {
+            s.config.minimize_to_tray = !s.config.minimize_to_tray
+            s.pending_config_save = true
+            s.pending_tray_sync = .Some(s.config.minimize_to_tray)
+            s.status_msg = if s.config.minimize_to_tray { "Enabled minimize to system tray" } else { "Disabled minimize to system tray" }
+            s.status_is_err = false
+        }
         .CheckAppUpdate => {
             s.app_update_checking = true
             s.app_update_note = "Checking GitHub Releases ($GITHUB_REPO)..."
@@ -2606,7 +2627,7 @@ priv fn process_effects(
     mut sh: ui.Window,
     job_tx: std.sync.Channel<BgJob>,
     ev_rx: std.sync.Channel<BgEvent>,
-) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
+) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, TrayHost } {
     let changed = false
 
     // Drain any completed background worker events first (non-blocking)
@@ -2634,6 +2655,10 @@ priv fn process_effects(
             s.status_is_err = true
             changed = true
         }
+    }
+    if s.pending_tray_sync is .Some(en) {
+        s.pending_tray_sync = .None
+        tray_set_enabled(en)
     }
 
     // Fast local-only actions (folder open, uninstall)
@@ -3202,6 +3227,7 @@ pub fn main() -> u8 {
         std.sys.Dns.Live,
         std.os.Libc,
         ui.WindowHost,
+        TrayHost,
         std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         provide { http.DnsLookup } {
@@ -3211,7 +3237,7 @@ pub fn main() -> u8 {
 }
 
 priv fn run_app() -> u8
-    needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+    needs { ui.WindowHost, TrayHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
 {
     let sh = ui.Window.open(1280.0, 820.0, "BloodForge — World of Warcraft Addon Manager", .Dark, .Standard {})
     if !sh.is_open() { return 2u8 }
@@ -3228,6 +3254,7 @@ priv fn run_app() -> u8
         }
 
         let app = init_state()
+        tray_init(app.config.minimize_to_tray)
         // Pre-upload all cached 64x64 RGBA icons (<2ms total) BEFORE presenting Frame 1!
         prewarm_cached_icons(mut app, mut sh)
 
@@ -3259,7 +3286,7 @@ priv fn run_app() -> u8
         let addon_upd_timer = std.time.Timer.start()
         let app_upd_timer = std.time.Timer.start()
         while open {
-            let wait_ms: u64 = if !(app.pending is .None) || !app.pending_icons.is_empty() || !app.pending_screenshots.is_empty() || app.pending_config_save || app.pending_autostart_sync.is_some() || app.pending_open_url.is_some() || app.pending_auto_app_update { 0u64 } else { 16u64 }
+            let wait_ms: u64 = if !(app.pending is .None) || !app.pending_icons.is_empty() || !app.pending_screenshots.is_empty() || app.pending_config_save || app.pending_autostart_sync.is_some() || app.pending_tray_sync.is_some() || app.pending_open_url.is_some() || app.pending_auto_app_update { 0u64 } else { 16u64 }
             for zi in 0..16u64 {
                 ev[zi].kind = 0u32
             }
@@ -3461,6 +3488,7 @@ priv fn run_app() -> u8
         job_ch.close()
         ev_ch.close()
         let _ = std.tasks.Task.join<u8, std.tasks.NoError>(move bg)
+        tray_shutdown()
         sh.close()
     }
     let _ = std.sync.Channel.into_vec<BgJob>(move job_ch)

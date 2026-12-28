@@ -38,6 +38,7 @@ pub struct ConfigFile {
     pub auto_start: bool = false
     pub auto_update_all: bool = false
     pub auto_update_app: bool = false
+    pub minimize_to_tray: bool = false
 }
 
 pub struct AppConfig {
@@ -48,6 +49,7 @@ pub struct AppConfig {
     pub auto_start: bool
     pub auto_update_all: bool
     pub auto_update_app: bool
+    pub minimize_to_tray: bool
 }
 
 pub fn os_display_name() -> str {
@@ -158,6 +160,7 @@ pub fn load_config() -> AppConfig needs { std.sys.Env, std.sys.Fs } {
         auto_start: parsed.auto_start,
         auto_update_all: parsed.auto_update_all,
         auto_update_app: parsed.auto_update_app,
+        minimize_to_tray: parsed.minimize_to_tray,
     }
 }
 
@@ -179,6 +182,7 @@ pub fn save_config(cfg: AppConfig) -> Option<str> needs { std.sys.Env, std.sys.F
         auto_start: cfg.auto_start,
         auto_update_all: cfg.auto_update_all,
         auto_update_app: cfg.auto_update_app,
+        minimize_to_tray: cfg.minimize_to_tray,
     }
     let raw = std.json.encode<ConfigFile>(file)
     let pretty = std.json.format_pretty(raw) catch { std.json.Bad { .. } => raw }
@@ -355,4 +359,13 @@ pub fn set_autostart(enabled: bool) -> Option<str> needs { std.sys.Env, std.sys.
     }
     let _ = std.sys.Fs.remove_tree(desktop_path) catch { std.sys.IoError { .. } => () }
     .None
+}
+
+test "config file minimize_to_tray defaults false and roundtrips" {
+    let legacy = std.json.decode<ConfigFile>("{}") catch { std.json.Bad { .. } => ConfigFile {} }
+    assert(!legacy.minimize_to_tray)
+
+    let encoded = std.json.encode<ConfigFile>(ConfigFile { minimize_to_tray: true })
+    let decoded = std.json.decode<ConfigFile>(encoded) catch { std.json.Bad { .. } => ConfigFile {} }
+    assert(decoded.minimize_to_tray)
 }

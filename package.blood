@@ -1,6 +1,6 @@
 Package {
     name: "bloodforge"
-    version: "0.1.2"
+    version: "0.2.0"
     entry: "bloodforge.main"
     windows: Windows {
         icon: "assets/bloodforge.ico"
@@ -10,7 +10,12 @@ Package {
         copyright: "2026"
     }
     ffi: Ffi {
+        symbols: ["bf_tray_init", "bf_tray_set_enabled", "bf_tray_shutdown"]
+        common: Link {
+            c_sources: ["tray_native.c"]
+        }
         windows: Link {
+            libs: ["shell32", "user32"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }
