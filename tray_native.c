@@ -28,8 +28,17 @@ static bool            g_tray_enabled = false;
 static bool            g_tray_icon_added = false;
 static bool            g_hidden_in_tray = false;
 static UINT            g_wm_taskbar_created = 0u;
+static UINT            g_wm_activate = 0u;
 static HICON           g_tray_icon = NULL;
 static bool            g_tray_icon_owned = false;
+static HANDLE          g_instance_mutex = NULL;
+
+static UINT bf_activate_msg(void) {
+    if (g_wm_activate == 0u) {
+        g_wm_activate = RegisterWindowMessageW(L"BloodForge_ActivateInstance");
+    }
+    return g_wm_activate;
+}
 
 static BOOL CALLBACK bf_enum_icon_cb(HMODULE mod, LPCWSTR type, LPWSTR name, LONG_PTR lparam) {
     (void)type;
@@ -83,6 +92,7 @@ static void bf_tray_restore(void) {
         if (IsIconic(g_hwnd)) {
             ShowWindow(g_hwnd, SW_RESTORE);
         }
+        BringWindowToTop(g_hwnd);
         SetForegroundWindow(g_hwnd);
     }
 }
@@ -128,6 +138,10 @@ static void bf_tray_show_menu(void) {
 }
 
 static LRESULT CALLBACK bf_tray_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (g_wm_activate != 0u && msg == g_wm_activate) {
+        bf_tray_restore();
+        return 0;
+    }
     if (g_wm_taskbar_created != 0u && msg == g_wm_taskbar_created) {
         if (g_hidden_in_tray) {
             g_tray_icon_added = false;
@@ -154,6 +168,38 @@ static LRESULT CALLBACK bf_tray_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     return CallWindowProcW(g_orig_wndproc, hwnd, msg, wp, lp);
 }
 
+uint32_t bf_single_instance_acquire(void) {
+    if (g_instance_mutex != NULL) return 1u;
+
+    HANDLE h = CreateMutexW(NULL, FALSE, L"Local\\BloodForge_SingleInstance_Mutex");
+    DWORD err = GetLastError();
+    if (h == NULL) {
+        if (err == ERROR_ACCESS_DENIED) {
+            UINT msg = bf_activate_msg();
+            if (msg != 0u) {
+                AllowSetForegroundWindow(ASFW_ANY);
+                PostMessageW(HWND_BROADCAST, msg, 0, 0);
+            }
+            return 0u;
+        }
+        return 1u;
+    }
+
+    if (err == ERROR_ALREADY_EXISTS) {
+        CloseHandle(h);
+        UINT msg = bf_activate_msg();
+        if (msg != 0u) {
+            AllowSetForegroundWindow(ASFW_ANY);
+            PostMessageW(HWND_BROADCAST, msg, 0, 0);
+        }
+        return 0u;
+    }
+
+    g_instance_mutex = h;
+    (void)bf_activate_msg();
+    return 1u;
+}
+
 uint32_t bf_tray_init(uint32_t enabled) {
     g_tray_enabled = (enabled != 0u);
     if (g_hwnd != NULL) return 1u;
@@ -163,6 +209,10 @@ uint32_t bf_tray_init(uint32_t enabled) {
     if (found == NULL) return 0u;
 
     g_wm_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+    UINT act_msg = bf_activate_msg();
+    if (act_msg != 0u) {
+        ChangeWindowMessageFilterEx(found, act_msg, MSGFLT_ALLOW, NULL);
+    }
 
     HMODULE hmod = GetModuleHandleW(NULL);
     if (hmod != NULL) {
@@ -196,6 +246,10 @@ void bf_tray_shutdown(void) {
     if (g_tray_icon != NULL && g_tray_icon_owned) {
         DestroyIcon(g_tray_icon);
     }
+    if (g_instance_mutex != NULL) {
+        CloseHandle(g_instance_mutex);
+        g_instance_mutex = NULL;
+    }
     g_hwnd = NULL;
     g_orig_wndproc = NULL;
     g_tray_enabled = false;
@@ -206,6 +260,10 @@ void bf_tray_shutdown(void) {
 }
 
 #else
+
+uint32_t bf_single_instance_acquire(void) {
+    return 1u;
+}
 
 uint32_t bf_tray_init(uint32_t enabled) {
     (void)enabled;

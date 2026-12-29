@@ -1,6 +1,6 @@
 Package {
     name: "bloodforge"
-    version: "0.2.0"
+    version: "0.2.1"
     entry: "bloodforge.main"
     windows: Windows {
         icon: "assets/bloodforge.ico"
@@ -10,7 +10,7 @@ Package {
         copyright: "2026"
     }
     ffi: Ffi {
-        symbols: ["bf_tray_init", "bf_tray_set_enabled", "bf_tray_shutdown"]
+        symbols: ["bf_single_instance_acquire", "bf_tray_init", "bf_tray_set_enabled", "bf_tray_shutdown"]
         common: Link {
             c_sources: ["tray_native.c"]
         }
