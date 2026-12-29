@@ -662,23 +662,32 @@ priv fn draw_sidebar(mut v: ui.View<Msg>, s: AppState) {
 
     v.col("sidebar", ui.Box { w: .Fixed { pt: 226.0 }, h: .Fill, style: sb_st }) { mut v =>
         // Brand (on macOS, leave top clearance for the native window traffic lights)
-        let brand_pad = if std.os.macos() {
-            ui.Insets { left: 14.0, top: 38.0, right: 14.0, bottom: 14.0 }
+        let brand_wrap_pad = if std.os.macos() {
+            ui.Insets { left: 8.0, top: 32.0, right: 8.0, bottom: 8.0 }
         } else {
-            ui.Insets.all(14.0)
+            ui.Insets.all(8.0)
         }
-        v.row("brand", ui.Box { pad: brand_pad, gap: 10.0, align: .Center }) { mut v =>
-            if s.icons.lookup("local:app_logo.png") is .Some(logo_id) {
-                v.image("mark", ui.Size { w: 36.0, h: 36.0 }, logo_id)
-            } else {
-                let mark_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xc81d25u32, 1.0)), radius: 8.0 })
-                v.col("mark", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: mark_st }) { mut v =>
-                    v.text("b", "B", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_BOLD), color: .Some(c_text()) }))
+        let brand_st = v.style(ui.Style {
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(c_bg_card())
+            radius: 7.0
+            pad: ui.Insets.all(6.0)
+        })
+        v.col("brand_wrap", ui.Box { w: .Fill, pad: brand_wrap_pad }) { mut v =>
+            v.row("brand", ui.Box { w: .Fill, gap: 10.0, align: .Center, style: brand_st }) { mut v =>
+                v.on_click(.SelectTab(0))
+                if s.icons.lookup("local:app_logo.png") is .Some(logo_id) {
+                    v.image("mark", ui.Size { w: 36.0, h: 36.0 }, logo_id)
+                } else {
+                    let mark_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xc81d25u32, 1.0)), radius: 8.0 })
+                    v.col("mark", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: mark_st }) { mut v =>
+                        v.text("b", "B", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_BOLD), color: .Some(c_text()) }))
+                    }
                 }
-            }
-            v.col("brand_txt", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
-                v.text("name", "BloodForge", title_st)
-                v.text("ver", "v$APP_VERSION", v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(c_faint()) }))
+                v.col("brand_txt", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("name", "BloodForge", title_st)
+                    v.text("ver", "v$APP_VERSION", v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(c_faint()) }))
+                }
             }
         }
         ui.kit.divider_h(mut v, "sb_div1", .Dark)
@@ -1842,6 +1851,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .SelectTab(i) => {
             s.tab = if i == 0 { .MyAddons } else if i == 1 { .Browse } else { .Settings }
             s.detail = .None
+            s.pack_panel_open = false
             if s.tab == .Browse {
                 let fid = match active_flavor(s) { .Some(f) => f.cf_version_type_id, .None => 517 }
                 if s.browse_results.is_empty() || s.browse_loaded_flavor != fid {
