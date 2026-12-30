@@ -9,8 +9,6 @@
   No Electron. No Overwolf. No subscriptions. Just your addons.
 </p>
 
-https://github.com/user-attachments/assets/72536f2e-a003-498e-9334-b5f2656a34f0
-
 ---
 
 ## Why BloodForge?
