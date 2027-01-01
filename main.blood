@@ -213,6 +213,8 @@ pub enum Msg {
     CheckUpdates,
     UpdateAll,
     UpdateInstalled(u64),
+    RequestUninstall(str),
+    CancelUninstall,
     Uninstall(str),
     OpenDetailInstalled(u64),
     OpenDetailMod(u64),
@@ -270,6 +272,7 @@ pub struct AppState {
     pub installed_filter: InstalledFilter
     pub checking_updates: bool
     pub updating_all: bool
+    pub confirm_uninstall_id: Option<str>
 
     pub search_text: str
     pub browse_category: u64
@@ -370,6 +373,7 @@ pub fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
         installed_filter: .All,
         checking_updates: should_check,
         updating_all: false,
+        confirm_uninstall_id: .None,
         search_text: "",
         browse_category: 0,
         browse_sort: .Popularity,
@@ -444,6 +448,13 @@ priv fn is_mod_installed(s: AppState, mod_id: u64) -> Option<InstalledAddon> {
         if a.curse_mod_id == .Some(mod_id) { return .Some(a.clone()) }
     }
     .None
+}
+
+priv fn is_confirming_uninstall(s: AppState, aid: str) -> bool {
+    match s.confirm_uninstall_id {
+        .Some(cid) => cid == aid
+        .None => false
+    }
 }
 
 priv fn queue_icon_url(mut s: AppState, url: str) {
@@ -961,10 +972,11 @@ priv fn draw_my_addons(mut v: ui.View<Msg>, s: AppState) {
 
 priv fn draw_installed_row(mut v: ui.View<Msg>, s: AppState, idx: u64) {
     let a = s.installed[idx]
+    let confirming = is_confirming_uninstall(s, a.id)
     let row_st = v.style(ui.Style {
-        bg: .Some(c_bg_card())
+        bg: .Some(if confirming { ui.Color.over_srgb(c_bg_card(), c_red(), 0.08) } else { c_bg_card() })
         border_w: 1.0
-        border: .Some(c_border())
+        border: .Some(if confirming { c_red().with_alpha(0.65) } else { c_border() })
         radius: 8.0
         pad: ui.Insets.xy(14.0, 9.0)
     })
@@ -1024,8 +1036,14 @@ priv fn draw_installed_row(mut v: ui.View<Msg>, s: AppState, idx: u64) {
             }
         }
         v.row("acts", ui.Box { w: .Fixed { pt: 145.0 }, gap: 6.0, align: .Center }) { mut v =>
-            ui.kit.button(mut v, "vers", "Versions", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .OpenDetailInstalled(idx))
-            ui.kit.button(mut v, "rem", "Remove", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Uninstall(a.id.clone()))
+            if confirming {
+                v.key(.Escape, ui.Mods {}, .CancelUninstall)
+                ui.kit.button(mut v, "rem_confirm", "Confirm", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, .Dark, .Uninstall(a.id.clone()))
+                ui.kit.button(mut v, "rem_cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .CancelUninstall)
+            } else {
+                ui.kit.button(mut v, "vers", "Versions", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .OpenDetailInstalled(idx))
+                ui.kit.button(mut v, "rem", "Remove", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .RequestUninstall(a.id.clone()))
+            }
         }
     }
 }
@@ -1335,7 +1353,15 @@ priv fn draw_detail_page(mut v: ui.View<Msg>, s: AppState, d: DetailView) {
                         }
                     }
                     if inst_opt is .Some(ia) {
-                        ui.kit.button(mut v, "d_uninst", "Uninstall", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Uninstall(ia.id.clone()))
+                        if is_confirming_uninstall(s, ia.id) {
+                            v.row("d_uninst_confirm", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                v.key(.Escape, ui.Mods {}, .CancelUninstall)
+                                ui.kit.button(mut v, "d_uninst_yes", "Confirm", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, .Dark, .Uninstall(ia.id.clone()))
+                                ui.kit.button(mut v, "d_uninst_no", "Cancel", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .CancelUninstall)
+                            }
+                        } else {
+                            ui.kit.button(mut v, "d_uninst", "Uninstall", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .RequestUninstall(ia.id.clone()))
+                        }
                     }
                 }
             }
@@ -1852,6 +1878,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.tab = if i == 0 { .MyAddons } else if i == 1 { .Browse } else { .Settings }
             s.detail = .None
             s.pack_panel_open = false
+            s.confirm_uninstall_id = .None
             if s.tab == .Browse {
                 let fid = match active_flavor(s) { .Some(f) => f.cf_version_type_id, .None => 517 }
                 if s.browse_results.is_empty() || s.browse_loaded_flavor != fid {
@@ -1870,6 +1897,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 }
                 s.active_flavor_idx = idx
                 s.detail = .None
+                s.confirm_uninstall_id = .None
                 s.browse_page = 0
                 s.browse_loaded_flavor = 0
                 s.checking_updates = false
@@ -1907,15 +1935,23 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 }
             }
         }
-        .SetInstalledFilterText(t) => s.installed_filter_text = move t
-        .SetInstalledFilter(f) => s.installed_filter = f
+        .SetInstalledFilterText(t) => {
+            s.installed_filter_text = move t
+            s.confirm_uninstall_id = .None
+        }
+        .SetInstalledFilter(f) => {
+            s.installed_filter = f
+            s.confirm_uninstall_id = .None
+        }
         .CheckUpdates => {
+            s.confirm_uninstall_id = .None
             s.checking_updates = true
             s.status_msg = "Checking CurseForge for updates..."
             s.status_is_err = false
             s.pending = .CheckUpdates
         }
         .UpdateAll => {
+            s.confirm_uninstall_id = .None
             s.updating_all = true
             for i in 0..s.installed.len() {
                 if s.installed[i].status is .UpdateAvailable {
@@ -1927,6 +1963,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.pending = .UpdateAll
         }
         .UpdateInstalled(mid) => {
+            s.confirm_uninstall_id = .None
             for i in 0..s.installed.len() {
                 if s.installed[i].curse_mod_id == .Some(mid) {
                     s.installed[i].status = .Updating
@@ -1936,7 +1973,14 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.status_is_err = false
             s.pending = .UpdateInstalled { mod_id: mid }
         }
+        .RequestUninstall(aid) => {
+            s.confirm_uninstall_id = .Some(move aid)
+        }
+        .CancelUninstall => {
+            s.confirm_uninstall_id = .None
+        }
         .Uninstall(aid) => {
+            s.confirm_uninstall_id = .None
             // Handled via pending or immediate local scan flag in loop; store in status + remove
             for i in 0..s.installed.len() {
                 if s.installed[i].id == aid {
@@ -1951,6 +1995,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .OpenDetailInstalled(idx) => {
             if idx < s.installed.len() {
                 s.pack_panel_open = false
+                s.confirm_uninstall_id = .None
                 s.detail_scroll_y = 0.0
                 s.detail_content_h = 0.0
                 let a = s.installed[idx].clone()
@@ -1983,6 +2028,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .OpenDetailMod(idx) => {
             if idx < s.browse_results.len() {
                 s.pack_panel_open = false
+                s.confirm_uninstall_id = .None
                 s.detail_scroll_y = 0.0
                 s.detail_content_h = 0.0
                 let m = s.browse_results[idx].clone()
@@ -2090,11 +2136,13 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .CloseDetail => {
             s.detail = .None
+            s.confirm_uninstall_id = .None
             s.detail_scroll_y = 0.0
             s.detail_content_h = 0.0
         }
         .TogglePackPanel => {
             s.pack_panel_open = !s.pack_panel_open
+            s.confirm_uninstall_id = .None
             if s.pack_panel_open {
                 s.detail = .None
             }
@@ -2228,6 +2276,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.config.api_key = s.settings_api_key.trim()
             s.flavor_cache = Map.new<str, Vec<InstalledAddon>>()
             s.installed = []
+            s.confirm_uninstall_id = .None
             s.browse_loaded_flavor = 0
             s.checking_updates = true
             s.status_msg = "Saving settings and re-scanning WoW..."
@@ -3511,4 +3560,81 @@ priv fn run_app() -> u8
     let _ = std.sync.Channel.into_vec<BgJob>(move job_ch)
     let _ = std.sync.Channel.into_vec<BgEvent>(move ev_ch)
     0u8
+}
+
+test "in-place remove confirmation flow" {
+    provide { std.sys.SystemEnv, std.sys.MemFs } {
+        let s = init_state()
+        s.installed = [
+            InstalledAddon {
+                id: "addon-1",
+                name: "Questie",
+                primary_folder: "Questie",
+                folders: ["Questie"],
+                installed_version: "1.0.0",
+                latest_version: .None,
+                installed_file_id: .None,
+                latest_file_id: .None,
+                latest_download_url: .None,
+                latest_file_name: .None,
+                author: "Author1",
+                download_count: 100,
+                notes: "",
+                curse_mod_id: .Some(1u64),
+                website_url: .None,
+                logo_url: .None,
+                fingerprint: .None,
+                status: .UpToDate,
+            },
+            InstalledAddon {
+                id: "addon-2",
+                name: "Details",
+                primary_folder: "Details",
+                folders: ["Details"],
+                installed_version: "2.0.0",
+                latest_version: .None,
+                installed_file_id: .None,
+                latest_file_id: .None,
+                latest_download_url: .None,
+                latest_file_name: .None,
+                author: "Author2",
+                download_count: 200,
+                notes: "",
+                curse_mod_id: .Some(2u64),
+                website_url: .None,
+                logo_url: .None,
+                fingerprint: .None,
+                status: .UpToDate,
+            },
+        ]
+
+        assert !is_confirming_uninstall(s, "addon-1")
+        let _ = on(mut s, .RequestUninstall("addon-1"), ui.Cmds.new<Msg>())
+        assert is_confirming_uninstall(s, "addon-1")
+        assert !is_confirming_uninstall(s, "addon-2")
+        assert s.installed[0].status == .UpToDate
+
+        // Requesting remove on another addon switches the confirmation target
+        let _ = on(mut s, .RequestUninstall("addon-2"), ui.Cmds.new<Msg>())
+        assert !is_confirming_uninstall(s, "addon-1")
+        assert is_confirming_uninstall(s, "addon-2")
+
+        // Canceling clears confirmation without modifying status
+        let _ = on(mut s, .CancelUninstall, ui.Cmds.new<Msg>())
+        assert !is_confirming_uninstall(s, "addon-2")
+        assert s.installed[1].status == .UpToDate
+
+        // Navigating away clears confirmation
+        let _ = on(mut s, .RequestUninstall("addon-1"), ui.Cmds.new<Msg>())
+        assert is_confirming_uninstall(s, "addon-1")
+        let _ = on(mut s, .SelectTab(2), ui.Cmds.new<Msg>())
+        assert !is_confirming_uninstall(s, "addon-1")
+
+        // Confirming uninstall clears confirmation and marks the addon for removal
+        let _ = on(mut s, .RequestUninstall("addon-1"), ui.Cmds.new<Msg>())
+        let _ = on(mut s, .Uninstall("addon-1"), ui.Cmds.new<Msg>())
+        assert !is_confirming_uninstall(s, "addon-1")
+        assert s.installed[0].status == .Error("__uninstall__")
+        assert s.installed[1].status == .UpToDate
+    }
 }

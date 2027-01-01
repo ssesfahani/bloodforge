@@ -1,6 +1,6 @@
 Package {
     name: "bloodforge"
-    version: "0.2.2"
+    version: "0.2.3"
     entry: "bloodforge.main"
     windows: Windows {
         icon: "assets/bloodforge.ico"
